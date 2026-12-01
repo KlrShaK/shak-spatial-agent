@@ -1,0 +1,840 @@
+<title>AgentV5 Decision Tree</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,500;6..72,600&family=Public+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: header and a five-stage flow, the latest run's results, then the three-column tree
+   (family -> recipe -> measurement tool) with a detail panel and the replayed traces it filters, then the code map.
+   Amber = what the agent (Qwen3-VL-8B) chooses, teal = what the host measures or builds. */
+:root {
+  --bg: #f4f6f6; --surface: #ffffff; --ink: #17232b; --muted: #5a6971; --rule: #d5dde0; --faint: #e9eef0;
+  --agent: #9a4f0b; --agent-soft: #fbeedd; --host: #146a63; --host-soft: #dff1ee; --code-bg: #eef2f3;
+  --edge: #b9c6cb; --wrong: #a4342b; --wrong-soft: #f8e1de; --ctrl: #8c989e;
+  --display: "Newsreader", "Iowan Old Style", Georgia, serif;
+  --body: "Public Sans", "Segoe UI", system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #11181c; --surface: #172127; --ink: #e3eaed; --muted: #9aaab2; --rule: #2c3a41; --faint: #1d2a30;
+    --agent: #f0b071; --agent-soft: #3a2a19; --host: #6fd0c4; --host-soft: #16332f; --code-bg: #1c282e;
+    --edge: #3b4c54; --wrong: #f08a7e; --wrong-soft: #3d201d; --ctrl: #74848b; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #11181c; --surface: #172127; --ink: #e3eaed; --muted: #9aaab2; --rule: #2c3a41; --faint: #1d2a30;
+  --agent: #f0b071; --agent-soft: #3a2a19; --host: #6fd0c4; --host-soft: #16332f; --code-bg: #1c282e;
+  --edge: #3b4c54; --wrong: #f08a7e; --wrong-soft: #3d201d; --ctrl: #74848b; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { background: var(--bg); color: var(--ink); font: 400 0.95rem/1.55 var(--body);
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 2rem 3rem; }
+.wrap { max-width: 78rem; margin: 0 auto; display: grid; gap: 2.4rem; }
+section { display: grid; gap: 1rem; min-width: 0; scroll-margin-top: 1rem; }
+h1, h2, h3 { margin: 0; text-wrap: balance; line-height: 1.2; }
+h1 { font: 600 clamp(1.9rem, 4vw, 2.6rem)/1.1 var(--display); }
+h2 { font: 600 1.45rem/1.2 var(--display); }
+h3 { font: 600 0.98rem/1.3 var(--body); }
+p { margin: 0; max-width: 72ch; }
+.eyebrow { font: 600 0.7rem/1.3 var(--body); letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
+.muted { color: var(--muted); }
+code, .mono { font-family: var(--mono); font-size: 0.84em; }
+code { background: var(--code-bg); padding: 0.05em 0.3em; border-radius: 4px; overflow-wrap: anywhere; }
+a { color: var(--host); }
+.sechead { display: grid; gap: 0.35rem; }
+nav.toc { display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; font-size: 0.85rem; }
+nav.toc a { text-decoration: none; border-bottom: 1px solid var(--rule); color: var(--ink); }
+nav.toc a:hover, nav.toc a:focus-visible { border-color: var(--host); outline: none; }
+
+/* flow */
+.flow { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(13.5rem, 1fr)); gap: 0.7rem; counter-reset: stage; }
+.flow li { background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; padding: 0.85rem 0.95rem; display: grid; gap: 0.45rem; align-content: start; min-width: 0; counter-increment: stage; }
+.flow .st { display: flex; align-items: baseline; gap: 0.5rem; }
+.flow .st::before { content: counter(stage); font: 600 1.25rem/1 var(--display); color: var(--muted); }
+.flow li.opt { border-style: dashed; }
+.flow p { font-size: 0.86rem; }
+.who3 { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.tag { font: 600 0.64rem/1 var(--body); letter-spacing: 0.08em; text-transform: uppercase; padding: 0.25rem 0.45rem; border-radius: 5px; }
+.tag.a { background: var(--agent-soft); color: var(--agent); }
+.tag.h { background: var(--host-soft); color: var(--host); }
+.changes { display: grid; grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr)); gap: 0.4rem 1.6rem; margin: 0; padding: 0; list-style: none; font-size: 0.86rem; }
+.changes li { display: grid; grid-template-columns: 1fr; gap: 0.1rem; padding: 0.45rem 0; border-top: 1px solid var(--rule); min-width: 0; }
+.changes b { font-weight: 600; }
+
+/* results */
+.panelbox { background: var(--surface); border: 1px solid var(--rule); border-radius: 12px; padding: 1.1rem 1.2rem; display: grid; gap: 0.9rem; min-width: 0; }
+.dots { display: grid; gap: 0.25rem; }
+.drow { display: grid; grid-template-columns: minmax(7.5rem, 11rem) minmax(0, 1fr) 3.4rem; gap: 0.7rem; align-items: center; min-height: 1.9rem; }
+.drow .lab { font-size: 0.84rem; line-height: 1.25; }
+.drow .lab small { display: block; color: var(--muted); font-size: 0.74rem; }
+.drow .val { font: 600 0.95rem/1 var(--display); font-variant-numeric: tabular-nums; text-align: right; }
+.track { position: relative; height: 1.6rem; }
+.track::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; border-top: 1px solid var(--rule); }
+.track .grid { position: absolute; top: 0; bottom: 0; border-left: 1px dashed var(--faint); }
+.track .dot { position: absolute; top: 50%; width: 0.85rem; height: 0.85rem; border-radius: 50%; transform: translate(-50%, -50%); }
+.dot.now { background: var(--ink); }
+.dot.prev { background: var(--surface); border: 2px solid var(--host); }
+.dot.ctrl { background: var(--ctrl); width: 0.6rem; height: 0.6rem; border-radius: 2px; }
+.drow.sum { border-top: 1px solid var(--rule); padding-top: 0.3rem; }
+.axis { display: grid; grid-template-columns: minmax(7.5rem, 11rem) minmax(0, 1fr) 3.4rem; gap: 0.7rem; }
+.axis .ticks { position: relative; height: 1rem; font: 0.7rem/1 var(--mono); color: var(--muted); }
+.axis .ticks span { position: absolute; transform: translateX(-50%); }
+.axis .ticks span:first-child { transform: none; }
+.axis .ticks span:last-child { transform: translateX(-100%); }
+.dlegend { display: flex; flex-wrap: wrap; gap: 0.4rem 1.2rem; font-size: 0.8rem; color: var(--muted); align-items: center; }
+.dlegend i { display: inline-block; vertical-align: -0.1rem; margin-right: 0.35rem; }
+.dlegend i.now { width: 0.75rem; height: 0.75rem; border-radius: 50%; background: var(--ink); }
+.dlegend i.prev { width: 0.75rem; height: 0.75rem; border-radius: 50%; border: 2px solid var(--host); }
+.dlegend i.ctrl { width: 0.55rem; height: 0.55rem; border-radius: 2px; background: var(--ctrl); }
+.findings { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.6rem; }
+.findings li { display: grid; grid-template-columns: 0.3rem minmax(0, 1fr); gap: 0.8rem; }
+.findings li::before { content: ""; background: var(--wrong); border-radius: 2px; opacity: 0.7; }
+.findings li.neutral::before { background: var(--host); }
+.findings div { display: grid; gap: 0.3rem; font-size: 0.88rem; min-width: 0; }
+.augset { display: grid; gap: 0.5rem; }
+.facts { display: flex; flex-wrap: wrap; gap: 0.35rem 1.2rem; font-size: 0.82rem; color: var(--muted); }
+.facts b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* tree */
+.answer { background: var(--surface); border: 1px solid var(--rule); border-radius: 12px; padding: 1.1rem 1.25rem; display: grid; gap: 0.6rem; }
+.counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr)); gap: 0.7rem; }
+.count { display: grid; gap: 0.15rem; padding: 0.7rem 0.85rem; border-radius: 10px; background: var(--faint); min-width: 0; }
+.count b { font: 600 1.5rem/1.1 var(--display); font-variant-numeric: tabular-nums; }
+.count span { font-size: 0.82rem; color: var(--muted); }
+.count.a b { color: var(--agent); } .count.h b { color: var(--host); }
+.stage { display: grid; grid-template-columns: minmax(0, 1fr) minmax(19rem, 26rem); gap: 1.2rem; align-items: start; }
+@media (max-width: 62rem) { .stage { grid-template-columns: 1fr; } }
+.graphbox { background: var(--surface); border: 1px solid var(--rule); border-radius: 12px; overflow-x: auto; min-width: 0; }
+.legend { display: flex; flex-wrap: wrap; gap: 0.4rem 1.2rem; padding: 0.75rem 1rem 0; font-size: 0.8rem; color: var(--muted); }
+.legend i { display: inline-block; width: 0.7rem; height: 0.7rem; border-radius: 3px; margin-right: 0.35rem; vertical-align: -0.05rem; }
+svg { display: block; }
+svg text { font-family: var(--body); fill: var(--ink); }
+.node { cursor: pointer; }
+.node rect { stroke-width: 1.2; }
+.node.fam rect { fill: var(--agent-soft); stroke: var(--agent); }
+.node.kind rect { fill: var(--surface); stroke: var(--rule); }
+.node.tool rect { fill: var(--host-soft); stroke: var(--host); }
+.node .sub { fill: var(--muted); font-size: 10.5px; }
+.node .lbl { font-size: 12.5px; }
+.node .fl { font: 600 13px var(--body); fill: var(--agent); }
+.node .tl { font: 600 12px var(--mono); fill: var(--host); }
+.node:focus { outline: none; }
+.node:focus-visible rect, .node.sel rect { stroke-width: 2.6; }
+.node.kind.sel rect, .node.kind.hl rect { stroke: var(--agent); }
+.dim { opacity: 0.22; }
+.edge { fill: none; stroke: var(--edge); stroke-width: 1.3; }
+.edge.on { stroke: var(--host); stroke-width: 2.2; opacity: 1; }
+.colhead { font: 600 10.5px var(--body); letter-spacing: 0.1em; fill: var(--muted); }
+.slotdot { fill: var(--agent); }
+.fielddot { fill: none; stroke: var(--agent); stroke-width: 1.2; }
+@media (prefers-reduced-motion: no-preference) { .node rect, .edge, .node { transition: opacity .18s, stroke-width .18s; } }
+.panel { background: var(--surface); border: 1px solid var(--rule); border-radius: 12px; padding: 1.1rem 1.2rem; display: grid; gap: 0.9rem; min-width: 0; }
+.panel h2 { font-size: 1.25rem; }
+.turns { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.55rem; }
+.turns li { display: grid; grid-template-columns: 2.6rem 1fr; gap: 0.6rem; align-items: start; }
+.turns .who { font: 600 0.62rem/1.2 var(--body); letter-spacing: 0.06em; text-transform: uppercase; padding: 0.25rem 0; text-align: center; border-radius: 5px; }
+.turns .who.a { background: var(--agent-soft); color: var(--agent); }
+.turns .who.h { background: var(--host-soft); color: var(--host); }
+.turns div { min-width: 0; font-size: 0.88rem; }
+.chips { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: 0.25rem; }
+.chip { font: 500 0.76rem/1 var(--mono); padding: 0.28rem 0.45rem; border-radius: 6px; border: 1px solid var(--rule); background: var(--faint); cursor: pointer; color: var(--ink); }
+.chip.t { border-color: var(--host); color: var(--host); background: var(--host-soft); }
+.chip.c { cursor: default; }
+.chip:focus-visible, .seg button:focus-visible { outline: 2px solid var(--agent); outline-offset: 1px; }
+.out { border-left: 3px solid var(--host); padding: 0.5rem 0.75rem; background: var(--code-bg); border-radius: 0 8px 8px 0; display: grid; gap: 0.3rem; font-size: 0.86rem; }
+.out .labels { font-family: var(--mono); font-size: 0.78rem; color: var(--host); }
+.playbook { font-size: 0.84rem; border-left: 3px solid var(--agent); padding: 0.4rem 0.75rem; background: var(--agent-soft); border-radius: 0 8px 8px 0; }
+.obs { font-size: 0.82rem; color: var(--muted); border-top: 1px solid var(--rule); padding-top: 0.6rem; display: grid; gap: 0.2rem; }
+.hint { font-size: 0.8rem; color: var(--muted); padding: 0 1rem 0.8rem; }
+.path { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; font-size: 0.82rem; }
+.path .step { display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.22rem 0.25rem 0.22rem 0.5rem; border-radius: 6px; background: var(--agent-soft); color: var(--agent); }
+.path .step code { background: none; padding: 0; color: var(--ink); }
+.path .sep { color: var(--muted); }
+.path .x { font: 600 0.8rem/1 var(--body); border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 0.15rem 0.3rem; border-radius: 4px; }
+.path .x.all { text-decoration: underline; font-weight: 500; }
+.path .x:hover, .path .x:focus-visible { color: var(--ink); outline: 2px solid var(--agent); outline-offset: 0; }
+
+/* code map */
+.codemap { display: grid; grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr)); gap: 0.8rem; }
+.codegroup { background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; padding: 0.85rem 0.95rem; display: grid; gap: 0.5rem; align-content: start; min-width: 0; }
+.codegroup ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.45rem; }
+.codegroup li { display: grid; gap: 0.1rem; font-size: 0.84rem; min-width: 0; }
+.codegroup li .f { display: flex; justify-content: space-between; gap: 0.5rem; }
+.codegroup li .f code { background: none; padding: 0; font-weight: 600; color: var(--host); }
+.codegroup li .f small { font: 0.72rem var(--mono); color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* examples */
+.examples { display: grid; gap: 0.8rem; }
+.exhead { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 0.8rem; }
+.exctl { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }
+.seg { display: inline-flex; border: 1px solid var(--rule); border-radius: 8px; overflow: hidden; background: var(--surface); }
+.seg button { font: 600 0.8rem/1 var(--body); padding: 0.5rem 0.75rem; border: 0; background: transparent; color: var(--muted); cursor: pointer; }
+.seg button + button { border-left: 1px solid var(--rule); }
+.seg button[aria-pressed="true"] { background: var(--host-soft); color: var(--host); }
+.btn { font: 600 0.8rem/1 var(--body); padding: 0.5rem 0.8rem; border-radius: 8px; border: 1px solid var(--agent); background: var(--agent-soft); color: var(--agent); cursor: pointer; }
+.btn.sm { padding: 0.32rem 0.55rem; font-size: 0.76rem; }
+.btn:focus-visible { outline: 2px solid var(--agent); outline-offset: 2px; }
+details.ex { background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; min-width: 0; }
+details.ex > summary { list-style: none; cursor: pointer; padding: 0.75rem 1rem; display: grid; grid-template-columns: 1.6rem minmax(0, 1fr) auto; gap: 0.7rem; align-items: center; }
+details.ex > summary::-webkit-details-marker { display: none; }
+details.ex > summary:focus-visible { outline: 2px solid var(--agent); outline-offset: -2px; border-radius: 10px; }
+.mark { width: 1.6rem; height: 1.6rem; border-radius: 50%; display: grid; place-items: center; font: 600 0.85rem/1 var(--body); flex: none; }
+.mark.ok { background: var(--host-soft); color: var(--host); }
+.mark.no { background: var(--wrong-soft); color: var(--wrong); }
+.q { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.9rem; }
+.meta { font: 500 0.76rem/1.3 var(--mono); color: var(--muted); text-align: right; white-space: nowrap; }
+.bench { font: 600 0.66rem/1 var(--body); letter-spacing: 0.06em; text-transform: uppercase; padding: 0.2rem 0.4rem; border-radius: 4px; background: var(--faint); color: var(--ink); margin-right: 0.35rem; }
+@media (max-width: 44rem) { details.ex > summary { grid-template-columns: 1.6rem minmax(0, 1fr); } .meta { grid-column: 2; text-align: left; white-space: normal; } }
+.trace { border-top: 1px solid var(--rule); padding: 1rem; display: grid; gap: 0.9rem; min-width: 0; }
+.inputcard { display: grid; gap: 0.4rem; background: var(--faint); border-radius: 8px; padding: 0.8rem 0.9rem; font-size: 0.88rem; min-width: 0; }
+.opts { display: grid; gap: 0.2rem; margin: 0.2rem 0 0; padding: 0; list-style: none; }
+.opts li.gt { color: var(--host); font-weight: 600; }
+.opts li.pick { color: var(--wrong); }
+.reqs { margin: 0.2rem 0 0; padding-left: 1.1rem; display: grid; gap: 0.15rem; font-size: 0.84rem; }
+.turn { display: grid; gap: 0.45rem; border-left: 2px solid var(--rule); padding-left: 0.85rem; min-width: 0; }
+.turn .th { display: flex; flex-wrap: wrap; gap: 0.45rem; align-items: center; font-size: 0.78rem; color: var(--muted); }
+.fresh { font-size: 0.82rem; color: var(--host); border-top: 2px solid var(--host); padding-top: 0.5rem; font-weight: 600; }
+.pill { font: 600 0.68rem/1 var(--body); letter-spacing: 0.05em; text-transform: uppercase; padding: 0.28rem 0.5rem; border-radius: 999px; }
+.pill.ph { background: var(--faint); color: var(--ink); }
+.pill.acc { background: var(--host-soft); color: var(--host); }
+.pill.rej { background: var(--wrong-soft); color: var(--wrong); }
+.msg { border-radius: 8px; padding: 0.6rem 0.75rem; font: 0.76rem/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; max-height: 26rem; overflow: auto; }
+.msg.host { background: var(--code-bg); border-left: 3px solid var(--host); }
+.msg.model { background: var(--agent-soft); border-left: 3px solid var(--agent); color: var(--ink); }
+.who2 { font: 600 0.68rem/1 var(--body); letter-spacing: 0.08em; text-transform: uppercase; }
+.who2.h { color: var(--host); } .who2.a { color: var(--agent); }
+.imgs { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.imgs figure { margin: 0; display: grid; gap: 0.15rem; max-width: 100%; }
+.imgs img { border-radius: 4px; display: block; max-width: 100%; height: auto; }
+.imgs figcaption { font: 0.66rem/1.2 var(--mono); color: var(--muted); max-width: 20rem; overflow-wrap: anywhere; }
+details.sys > summary { cursor: pointer; font-size: 0.8rem; color: var(--muted); }
+.note { font-size: 0.8rem; color: var(--muted); }
+.clipanim { margin: 0.2rem 0; display: grid; gap: 0.3rem; justify-items: start; }
+.clipanim img { border-radius: 6px; max-width: 100%; height: auto; display: block; }
+.clipanim figcaption { font-size: 0.78rem; color: var(--muted); max-width: 64ch; }
+.final { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; font-weight: 600; }
+</style>
+
+<div class="wrap">
+  <header style="display:grid;gap:0.7rem">
+    <span class="eyebrow">AgentV5 · compositional stack · d4rt_agent/agent_v5 · branch feat/agent-v5 · updated 14 Oct 2026</span>
+    <h1>AgentV5 Decision Tree <span style="color:var(--host)">(compositional, Point4D)</span></h1>
+    <p>Qwen3-VL-8B reads each video question, picks a recipe and its participants, chooses which measurements to take, and chooses the answer. The host runs Point4D, SAM3 and Orient-Anything-V2, computes every number, and keeps a typed evidence record. No measurement picks a letter, and the ground truth is used only for scoring.</p>
+    <nav class="toc" aria-label="Sections"><a href="#flow">Flow</a><a href="#results">Latest run</a><a href="#tree">Decision tree</a><a href="#examples">Example traces</a><a href="#code">Code map</a></nav>
+  </header>
+
+  <section id="flow" aria-labelledby="flowh">
+    <div class="sechead"><span class="eyebrow">composition.py · answering.py · final_context.py</span>
+      <h2 id="flowh">One question, five stages</h2>
+      <p class="muted">Every turn offers the model a small set of actions and the host validates the one JSON action it returns (up to three attempts) before asking the next question. This is <code>--stack compositional</code>. The older <code>--stack legacy</code> loop is kept, and is still the default in <code>run.py</code> until a matched comparison shows a gain.</p></div>
+    <ol class="flow">
+      <li><div class="st"><h3>Decompose</h3></div><div class="who3"><span class="tag a">agent picks</span><span class="tag h">host validates</span></div>
+        <p>Sees 8 keyframes, the question and, new in this stack, the options as hypotheses. Picks 1 of 6 families and 1 of 2–5 recipes, names each participant in the question's own words, then fills the recipe's fields: frame of reference and anchor, counting unit, aggregation and predicate, or the events to localize.</p></li>
+      <li><div class="st"><h3>Measure</h3></div><div class="who3"><span class="tag a">agent chooses tools</span><span class="tag h">host computes</span></div>
+        <p>The recipe's playbook and tools appear, plus 10 shared actions. One action per turn, at most 32 per question. <code>add_requirement</code> and <code>add_entity</code> compose a second recipe without discarding evidence. Each result is filed as an evidence record: supported, partial, conflicting or unresolved, with frame, window, units, coverage and limitations.</p></li>
+      <li><div class="st"><h3>Answer packet</h3></div><div class="who3"><span class="tag h">host builds</span></div>
+        <p>A fresh conversation, not the measuring one: question, options, bindings, requirements, compact current evidence, the unresolved limitations, and at most 8 targeted images (frames the agent inspected, with cached SAM3 masks). Standard frames are added only when every requirement is visual.</p></li>
+      <li><div class="st"><h3>Assess and submit</h3></div><div class="who3"><span class="tag a">agent judges</span><span class="tag h">host checks format</span></div>
+        <p>Scores every option 0–3 in prose (0 a reliable contradiction, 3 all claims supported), citing evidence and image IDs, then ends with one <code>final_answer</code> JSON. Three submission attempts, then one answer-only recovery. The host never reads the scores.</p></li>
+      <li class="opt"><div class="st"><h3>Repair, optional</h3></div><div class="who3"><span class="tag a">agent requests</span><span class="tag h">host runs</span></div>
+        <p>The submission may carry a <code>repair_request</code> naming a requirement, the unresolved claim and the missing observation. Up to 4 more calls within the 32, then a rebuilt packet and a second assessment. In the latest run it was never requested.</p></li>
+    </ol>
+    <ul class="changes" aria-label="Differences from the legacy stack">
+      <li><b>Options during decomposition</b><span class="muted">Legacy hid them until the answer turn; now they steer which quantities and participants to check, never as observations.</span></li>
+      <li><b>6 families, 21 recipes</b><span class="muted">Replaces 7 families and 23 kinds. Recipes compose with <code>add_requirement</code> instead of one <code>switch_kind</code>.</span></li>
+      <li><b>Explicit frames and units</b><span class="muted">scene, world0, camera, image, body_initial, body_current; counting units distinct from event occurrences and cycles.</span></li>
+      <li><b>Answer from evidence, not the transcript</b><span class="muted">Legacy answered in the long measuring conversation with 16 or 32 benchmark frames; now a compact packet with targeted images only.</span></li>
+    </ul>
+  </section>
+
+  <section id="results" aria-labelledby="resh">
+    <div class="sechead"><span class="eyebrow">agent_v5_subset_20261014T021547Z_retry · Point4D · rated_repair · targeted views · 32 steps</span>
+      <h2 id="resh">Latest run: below the older agents, ahead of the visual-only control</h2>
+      <p class="muted">An answer-blind subset run on 14 October: 300 of 1,816 VLM4D questions (261 videos), and 63 DSI-Bench questions (62 source videos) under all four augmentations, 252 records. Dyn-Bench jobs were cancelled before running. Comparisons are on the same question IDs; they are historical, not controlled ablations.</p></div>
+    <div class="panelbox">
+      <div class="dlegend"><span><i class="now"></i>AgentV5 compositional (this run)</span><span><i class="prev"></i>previous agent on the same IDs (AgentV4 for DSI, legacy AgentV5 for VLM4D)</span><span><i class="ctrl"></i>Qwen3-VL-8B visual-only control (DSI)</span></div>
+      <div class="dots" id="dots"></div>
+      <div class="facts" id="facts"></div>
+    </div>
+    <div class="panelbox">
+      <h3>What the saved traces show</h3>
+      <ul class="findings" id="findings"></ul>
+    </div>
+    <div class="panelbox">
+      <div class="sechead"><h3>One DSI question under all four augmentations</h3>
+        <p class="muted" id="augsub">The same question and clip, played normally, mirrored, reversed, and reversed and mirrored. Reversal flips the correct direction; open the rows to compare what the agent measured.</p></div>
+      <div class="augset" id="augset"></div>
+    </div>
+  </section>
+
+  <section id="tree" aria-labelledby="treeh">
+    <div class="answer">
+      <span class="eyebrow">kinds.py · KINDS and COMPOSITION_TOOLS</span>
+      <h2 id="treeh">Different recipes, different tool menus; the same tool, the same measurement</h2>
+      <p>The recipe decides which measurement tools the agent is offered first. It does not change what a tool returns: <code>distance</code> gives the same table from <code>range</code> or <code>framing</code>. What differs are the arguments the agent passes (entities, window, frame of reference), and the fields filled before measuring. Click a family, then a recipe, then a tool to narrow the path; the 5 traces under the graph show questions that match the whole path. Click the last node again to step back.</p>
+      <div class="counts">
+        <div class="count a"><b>6</b><span>families to choose from (turn 1)</span></div>
+        <div class="count a"><b>2–5</b><span>recipes per family (turn 2); 21 in total</span></div>
+        <div class="count a"><b>0–3</b><span>participant slots per recipe, plus frame, count or event fields</span></div>
+        <div class="count h"><b>25</b><span>recipe tools, 1–4 per recipe, plus 10 shared actions</span></div>
+        <div class="count h"><b>32</b><span>actions per question, one repair round of ≤4 inside it</span></div>
+      </div>
+    </div>
+    <div class="stage">
+      <div class="graphbox">
+        <div class="legend">
+          <span><i style="background:var(--agent-soft);border:1px solid var(--agent)"></i>chosen by the agent</span>
+          <span><i style="background:var(--host-soft);border:1px solid var(--host)"></i>computed by the host</span>
+          <span><span style="color:var(--agent)">●</span> participant slot</span>
+          <span><span style="color:var(--agent)">○</span> frame, count or event field</span>
+        </div>
+        <svg id="g" role="group" aria-label="Families, recipes and measurement tools"></svg>
+        <p class="hint">Every recipe is also offered <code>ground</code>, <code>select</code>, <code>inspect</code>, <code>track_quality</code>, <code>merge_identity</code>, <code>add_entity</code>, <code>add_requirement</code>, <code>event_window</code> and <code>done_measuring</code>, and <code>observe</code> once an inspection exists. They are left out of the drawing because they connect to everything; the panel lists them per recipe.</p>
+      </div>
+      <aside class="panel" id="panel" aria-live="polite"></aside>
+    </div>
+  </section>
+
+  <section id="examples" class="examples" aria-labelledby="exh">
+    <div class="exhead">
+      <div class="sechead">
+        <span class="eyebrow">replayed from the run's saved traces</span>
+        <h2 id="exh">Example traces</h2>
+        <p class="muted" id="exsub"></p>
+      </div>
+      <div class="exctl">
+        <div class="seg" role="group" aria-label="Benchmark">
+          <button type="button" id="b-all" data-bench="all" aria-pressed="true">Both</button>
+          <button type="button" id="b-vlm4d" data-bench="vlm4d" aria-pressed="false">VLM4D</button>
+          <button type="button" id="b-dsi" data-bench="dsi" aria-pressed="false">DSI-Bench</button>
+        </div>
+        <button class="btn" id="reshuffle" type="button">Show 5 other examples</button>
+      </div>
+    </div>
+    <div id="expath"></div>
+    <div id="exlist" style="display:grid;gap:0.6rem"></div>
+  </section>
+
+  <section id="code" aria-labelledby="codeh">
+    <div class="sechead"><span class="eyebrow">d4rt_agent/agent_v5 · line counts as of 14 Oct 2026</span>
+      <h2 id="codeh">Where it lives in the code</h2>
+      <p class="muted">The compositional work is uncommitted on <code>feat/agent-v5</code>; the last commit is <code>f809d95</code>. Design notes: <code>COMPOSITION.md</code>, <code>WORKFLOW_INTEGRATION.md</code>, <code>research/FINDINGS.md</code>.</p></div>
+    <div class="codemap" id="codemap"></div>
+  </section>
+
+</div>
+
+<script>
+const DATA = {"families":{"motion":"An actor's trajectory, body or projected rotation, kinematics or stability.","spatial":"Range, signed relative position, viewpoint, region relation or group configuration.","view":"Visibility, framing, lens zoom or revisiting a view.","entity_sets":"Count or identify physical entities satisfying a predicate.","events":"Locate, order or count event occurrences and repetitions.","visual":"Appearance/activity or actor-object-part interaction, using targeted inspection."},"common":["ground","select","inspect","observe","merge_identity","track_quality","add_entity","add_requirement","event_window","done_measuring"],"kinds":[{"name":"trajectory","family":"motion","description":"Position change or path, including a relative orbit; specify frame and anchor.","route":"measure","slots":[{"name":"subject","type":"entity_or_camera","ask":"Name the actor (or 'camera'). Use the question/options or visually identify a generic subject.","choices":[]}],"tools":["entity_track","camera_motion","orbit"],"playbook":"Position change or path, including a relative orbit; specify frame and anchor.\n\nChoose frame explicitly. Initial body orientation is anchored at the requested starting time. Add body_rotation for facing changes; use orbit only with a named reference."},{"name":"body_rotation","family":"motion","description":"Body-facing or camera orientation change; not path turning or wheel spin.","route":"measure","slots":[{"name":"subject","type":"entity_or_camera","ask":"Name the actor (or 'camera'). Use the question/options or visually identify a generic subject.","choices":[]}],"tools":["orientation","camera_motion"],"playbook":"Body-facing or camera orientation change; not path turning or wheel spin.\n\nUse orientation for objects with a unique front and camera_motion for the camera. Check unwrapped cumulative angles and sampling gaps. Add trajectory for path turning."},{"name":"projected_rotation","family":"motion","description":"Image-plane spin of tracked material points, not body-facing.","route":"measure","slots":[{"name":"subject","type":"entity","ask":"Name the entity the question is about, in at most 5 words, using the question's own noun (you may add a colour or position word to tell it apart).","choices":[]}],"tools":["projected_rotation","camera_motion"],"playbook":"Image-plane spin of tracked material points, not body-facing.\n\nUse persistent material points; silhouette orientation cannot measure a symmetric wheel spinning. Inspect camera roll, correspondence loss and temporal aliasing."},{"name":"kinematics","family":"motion","description":"Path speed, velocity, acceleration or comparison across actors/windows.","route":"measure","slots":[{"name":"subject","type":"entity_or_camera","ask":"Name the actor (or 'camera'). Use the question/options or visually identify a generic subject.","choices":[]}],"tools":["kinematics","motion_profile"],"playbook":"Path speed, velocity, acceleration or comparison across actors/windows.\n\nCompare the same quantity and window for each actor. Path speed differs from net velocity. Use actual timestamps and report scale provenance for metric values."},{"name":"stability","family":"motion","description":"Camera pose jitter with estimation quality; low net motion does not imply stability.","route":"measure","slots":[],"tools":["camera_profile","camera_motion"],"playbook":"Camera pose jitter with estimation quality; low net motion does not imply stability.\n\nCamera pose jitter includes estimator errors; inspect disagreement before labelling physical shake."},{"name":"range","family":"spatial","description":"Scalar separation or its trend; metric only with scale provenance.","route":"measure","slots":[{"name":"subject","type":"entity_or_camera","ask":"Name the actor (or 'camera'). Use the question/options or visually identify a generic subject.","choices":[]},{"name":"reference","type":"entity_or_camera","ask":"Name the SECOND entity of the pair, in at most 5 words, or answer 'camera' if it is the camera. If the question says 'the two X', name X again.","choices":[]}],"tools":["distance"],"playbook":"Scalar separation or its trend; metric only with scale provenance.\n\nScalar range does not establish directional position. Add relative_position for left/right or ahead/behind."},{"name":"relative_position","family":"spatial","description":"Signed offsets: left/right, above/below, ahead/behind in an explicit frame.","route":"measure","slots":[{"name":"subject","type":"entity_or_camera","ask":"Name the actor (or 'camera'). Use the question/options or visually identify a generic subject.","choices":[]},{"name":"reference","type":"entity_or_camera","ask":"Name the SECOND entity of the pair, in at most 5 words, or answer 'camera' if it is the camera. If the question says 'the two X', name X again.","choices":[]}],"tools":["relative_position"],"playbook":"Signed offsets: left/right, above/below, ahead/behind in an explicit frame.\n\nMeasure a minus b in the explicit reference frame. Referee-left requires referee body orientation, not image-left."},{"name":"viewpoint","family":"spatial","description":"Viewing side relative to body orientation, and viewing elevation.","route":"measure","slots":[{"name":"subject","type":"entity","ask":"Name the entity the question is about, in at most 5 words, using the question's own noun (you may add a colour or position word to tell it apart).","choices":[]}],"tools":["orientation","elevation","relative_position"],"playbook":"Viewing side relative to body orientation, and viewing elevation.\n\nUse body orientation plus relative camera position. Viewing elevation and bearing differ from body heading."},{"name":"region_relation","family":"spatial","description":"Along/across/inside a region, distinguishing projection from physical geometry.","route":"measure","slots":[{"name":"subject","type":"entity","ask":"Name the entity the question is about, in at most 5 words, using the question's own noun (you may add a colour or position word to tell it apart).","choices":[]},{"name":"landmark","type":"entity","ask":"Name the landmark or region the entity is compared with, in at most 5 words.","choices":[]},{"name":"landmark_kind","type":"choice","ask":"Is that landmark a compact object (door, lamp, car) or an extended region or surface (road, grass, shoreline, room)?","choices":["object","region"]}],"tools":["region_geometry","region_relation"],"playbook":"Along/across/inside a region, distinguishing projection from physical geometry.\n\nSeparate projected containment/crossings from 3D surface distance and physical contact. Inspect boundaries and tangent ambiguity."},{"name":"group_configuration","family":"spatial","description":"Member separation, dispersion and alignment; not just centroid motion.","route":"measure","slots":[{"name":"category","type":"category","ask":"Name the category whose instances should be considered.","choices":[]}],"tools":["census","group_geometry"],"playbook":"Member separation, dispersion and alignment; not just centroid motion.\n\nKeep member identity and visible membership explicit. Compare dispersion and pairwise relations as well as centroid motion."},{"name":"visibility","family":"view","description":"Visibility intervals, image entry/exit and occlusion uncertainty.","route":"measure","slots":[{"name":"subject","type":"entity","ask":"Name the entity the question is about, in at most 5 words. If the question only says 'the main subject/object', name what that is in the frames.","choices":[]}],"tools":["view_state"],"playbook":"Visibility intervals, image entry/exit and occlusion uncertainty.\n\nInspect all visibility runs. Non-detection can be occlusion or failed segmentation, not absence."},{"name":"framing","family":"view","description":"Image location and apparent extent, distinct from physical range.","route":"measure","slots":[{"name":"subject","type":"entity","ask":"Name the entity the question is about, in at most 5 words. If the question only says 'the main subject/object', name what that is in the frames.","choices":[]}],"tools":["view_state","distance"],"playbook":"Image location and apparent extent, distinct from physical range.\n\nImage position and area need no depth; apparent enlargement alone does not imply lens zoom or approach."},{"name":"zoom","family":"view","description":"Focal change versus approach or changing subject size.","route":"measure","slots":[],"tools":["camera_zoom","camera_motion"],"playbook":"Focal change versus approach or changing subject size.\n\nCompare focal change and camera translation, checking intrinsics reliability."},{"name":"revisit","family":"view","description":"Background correspondence between views.","route":"measure","slots":[],"tools":["scene_revisit","camera_motion"],"playbook":"Background correspondence between views.\n\nUse background correspondences and camera evidence; returning to the same position alone does not ensure the same view."},{"name":"count_entities","family":"entity_sets","description":"Distinct identities at a time, in a window, or satisfying a predicate.","route":"measure","slots":[{"name":"category","type":"category","ask":"Name the category whose instances should be considered.","choices":[]}],"tools":["census","evaluate_predicate","count_entities","encounters"],"playbook":"Distinct identities at a time, in a window, or satisfying a predicate.\n\nCensus first. Preserve brief candidates; inspect ambiguous identities and qualifying predicates. Unknown predicates do not count as false. Tree passes need encounter verification and unique target identities."},{"name":"select_entities","family":"entity_sets","description":"Identify instances by supported predicates; unknown is not false.","route":"measure","slots":[{"name":"category","type":"category","ask":"Name the category whose instances should be considered.","choices":[]}],"tools":["census","evaluate_predicate","count_entities"],"playbook":"Identify instances by supported predicates; unknown is not false.\n\nCensus then observe predicates on labelled instances. Keep unknown candidates explicit; do not infer a negated predicate from missing evidence."},{"name":"locate_events","family":"events","description":"Localize events with original predicates and participants.","route":"measure","slots":[],"tools":["locate_event","record_event","event_reduce"],"playbook":"Localize events with original predicates and participants.\n\nRetain full action text and participants. Inspect local intervals and record each occurrence. Geometry can propose transitions but cannot identify arbitrary semantic actions."},{"name":"order_events","family":"events","description":"Order any number of localized occurrences, including option-defined events.","route":"measure","slots":[],"tools":["locate_event","record_event","event_reduce"],"playbook":"Order any number of localized occurrences, including option-defined events.\n\nLocalize every named event, including those introduced by options. Order onset brackets; retain ties and ambiguous boundaries."},{"name":"count_events","family":"events","description":"Count occurrences or completed action cycles; not physical objects.","route":"measure","slots":[],"tools":["locate_event","record_event","event_reduce","encounters"],"playbook":"Count occurrences or completed action cycles; not physical objects.\n\nRecord one occurrence at a time and reuse its ID to revise it. Count complete cycles for repetitions; count identities only when the question asks distinct participants."},{"name":"visual_state","family":"visual","description":"Appearance, activity or absence with explicit inspected evidence.","route":"measure","slots":[],"tools":["observe"],"playbook":"Appearance, activity or absence with explicit inspected evidence.\n\nInspect relevant frames/crops and record bounded predicates. Absence requires search coverage, not failed grounding."},{"name":"interaction","family":"visual","description":"Actor-object-part relationships, including anatomical roles.","route":"measure","slots":[],"tools":["observe","record_event"],"playbook":"Actor-object-part relationships, including anatomical roles.\n\nPreserve actor, object and anatomical part roles. Left hand is not image-left. Use visual event localization when geometry cannot identify the interaction."}],"tool_specs":{"add_entity":{},"add_requirement":{},"camera_motion":{"description":"The camera's rotation (pan/tilt/roll) and translation over time.","arguments":{"window":"optional: [start_s, end_s], two numbers in seconds; omit it to use the question's own time span"},"required":[]},"camera_profile":{"description":"The camera's speed over time and its shake.","arguments":{"window":"optional: [start_s, end_s], two numbers in seconds; omit it to use the question's own time span"},"required":[]},"camera_zoom":{"description":"The focal length over time, next to the camera's forward movement.","arguments":{"window":"optional: [start_s, end_s], two numbers in seconds; omit it to use the question's own time span"},"required":[]},"census":{"description":"List all detected identities and visibility intervals without 3D.","arguments":{"entity":"category id","window":"optional [start_s,end_s]","at_s":"optional instant in seconds","frames":"optional [start_generator_frame,end_generator_frame], usable when FPS is unknown"},"required":[]},"count_entities":{"description":"Count observed identities, optionally satisfying a previously observed predicate.","arguments":{"entity":"category id","predicate":"exact predicate text or omit","predicates":"optional list of predicates combined with AND","aggregation":"unique|at_time|max_simultaneous","window":"optional [start_s,end_s]","at_s":"optional instant in seconds","frames":"optional [start_generator_frame,end_generator_frame], usable when FPS is unknown"},"required":[]},"distance":{"description":"The distance between two entities, or an entity and the camera, over time (or at one moment with at_s, in metres when available).","arguments":{"a":"entity id","b":"entity id or 'cam' (default)","window":"optional: [start_s, end_s], two numbers in seconds; omit it to use the question's own time span","at_s":"optional: one moment, in seconds"},"required":["a"]},"done_measuring":{"description":"Stop measuring and move on to answering.","arguments":{},"required":[]},"elevation":{"description":"The camera's height angle above or below an entity.","arguments":{"entity":"entity id","window":"optional: [start_s, end_s], two numbers in seconds; omit it to use the question's own time span"},"required":["entity"]},"encounters":{"description":"Propose encounters from visibility; optionally verify longitudinal crossing geometry before inspection.","arguments":{"actor":"actor id or cam","entity":"target category id","geometry":"optional boolean","window":"optional [start_s,end_s]","at_s":"optional instant in seconds","frames":"optional [start_generator_frame,end_generator_frame], usable when FPS is unknown"},"required":["actor","entity"]},"entity_track":{"description":"An entity's 3D movement over time, in time order.","arguments":{"entity":"entity id","frame":"'scene' (default; first camera's axes, camera motion removed), 'camera' (as the moving camera sees it), 'image' (in the picture) or 'own' (relative to the entity's facing)","window":"optional: [start_s, end_s], two numbers in seconds; omit it to use the question's own time span","anchor_s":"body-frame anchor in seconds, default 0","reference":"optional body-frame reference entity, default self"},"required":["entity"]},"evaluate_predicate":{"description":"Evaluate a geometric predicate on every candidate identity. Semantic clauses need separate observations.","arguments":{"entity":"category id","operation":"left|right|up|down|forward|backward|moving|stationary","frame":"image|scene|world0|camera|body_initial","anchor_s":"optional body anchor","window":"optional [start_s,end_s]","at_s":"optional instant in seconds","frames":"optional [start_generator_frame,end_generator_frame], usable when FPS is unknown"},"required":["entity","operation","frame"]},"event_reduce":{"description":"Count/order/duration of localized occurrences; unique targets differ from encounter counts.","arguments":{"predicate":"optional exact event text","operation":"count|repetitions|order|duration|unique_participants","participant_index":"target index for unique_participants, default -1","window":"optional [start_s,end_s]","at_s":"optional instant in seconds","frames":"optional [start_generator_frame,end_generator_frame], usable when FPS is unknown"},"required":[]},"event_window":{"description":"Resolve the question window using supported localized event IDs.","arguments":{"start_event":"optional occurrence ID","end_event":"optional occurrence ID"},"required":[]},"ground":{"description":"Find an entity again with a different phrase, or prompting the segmenter at a time where it is clearly visible. Short phrases (the plain noun) find more instances.","arguments":{"entity":"entity id","phrase":"at most 5 words","at_s":"optional seconds"},"required":["entity"]},"group_geometry":{"description":"Member positions and dispersion; the centroid alone misses group changes.","arguments":{"entity":"category id","members":"optional member IDs","window":"optional [start_s,end_s]","at_s":"optional instant in seconds","frames":"optional [start_generator_frame,end_generator_frame], usable when FPS is unknown"},"required":[]},"inspect":{"description":"Inspect up to eight relevant frames, with labelled instances or a crop.","arguments":{"entity":"optional entity/member id","crop":"optional boolean","frame_ids":"optional exact GF indices (1-8)","annotation":"mask|box|none; default mask when an entity is named","window":"optional [start_s,end_s]","at_s":"optional instant in seconds","frames":"optional [start_generator_frame,end_generator_frame], usable when FPS is unknown"},"required":[]},"kinematics":{"description":"Path speed, net velocity, speed/acceleration variance over actual timestamps.","arguments":{"entity":"entity/member id or cam","units":"relative|metric","window":"optional [start_s,end_s]","at_s":"optional instant in seconds","frames":"optional [start_generator_frame,end_generator_frame], usable when FPS is unknown"},"required":["entity"]},"locate_event":{"description":"Locate all geometric transitions in the window; preserve arbitrary actions with record_event instead.","arguments":{"actor":"entity id or cam","predicate":"enters_frame|leaves_frame|becomes_visible|starts_moving|stops_moving|pan_left|pan_right|pan_any|tilt_up|tilt_down|tilt_any","event":"optional declared event ID","text":"original event wording","window":"optional [start_s,end_s]","at_s":"optional instant in seconds","frames":"optional [start_generator_frame,end_generator_frame], usable when FPS is unknown"},"required":["actor","predicate"]},"merge_identity":{"description":"After inspection, reconcile fragments of the same physical identity.","arguments":{"entity":"category id","instances":"list of raw indices","evidence_ids":"inspection IDs"},"required":["entity","instances","evidence_ids"]},"motion_profile":{"description":"An entity's speed over time: still, continuous, intermittent.","arguments":{"entity":"entity id","window":"optional: [start_s, end_s], two numbers in seconds; omit it to use the question's own time span"},"required":["entity"]},"observe":{"description":"Record one visual predicate from cited inspections; unknown is different from false.","arguments":{"entity":"entity/member id","predicate":"predicate text","value":"true|false|unknown","evidence_ids":"list of inspection IDs","window":"optional [start_s,end_s]","at_s":"optional instant in seconds","frames":"optional [start_generator_frame,end_generator_frame], usable when FPS is unknown"},"required":["entity","predicate","value","evidence_ids"]},"orbit":{"description":"Angular relative trajectory around a named reference.","arguments":{"entity":"entity id or cam","reference":"reference entity id","window":"optional [start_s,end_s]","at_s":"optional instant in seconds","frames":"optional [start_generator_frame,end_generator_frame], usable when FPS is unknown"},"required":["entity","reference"]},"orientation":{"description":"Which way an entity faces over time, and which of its sides the camera sees.","arguments":{"entity":"entity id","window":"optional: [start_s, end_s], two numbers in seconds; omit it to use the question's own time span"},"required":["entity"]},"projected_rotation":{"description":"Unwrapped image-plane rotation from persistent correspondences.","arguments":{"entity":"entity/member id","anchor_s":"optional query anchor seconds","window":"optional [start_s,end_s]","at_s":"optional instant in seconds","frames":"optional [start_generator_frame,end_generator_frame], usable when FPS is unknown"},"required":["entity"]},"record_event":{"description":"Localize ONE observed occurrence. Reuse occurrence_id to revise, not duplicate it.","arguments":{"predicate":"original event text","participants":"ordered entity IDs: actor then target/part","event":"optional required event ID (ev1 etc.) to bind this occurrence","start_s":"optional onset seconds","end_s":"optional end seconds","start_frame":"alternative onset GF index","end_frame":"alternative end GF index","evidence_ids":"inspection IDs","status":"supported|unresolved","complete":"boolean: completed cycle/event","occurrence_id":"optional existing ID"},"required":["predicate","participants","evidence_ids"]},"region_geometry":{"description":"Projected containment, boundary distance and region tangent over time.","arguments":{"entity":"entity/member id","landmark":"region id","window":"optional [start_s,end_s]","at_s":"optional instant in seconds","frames":"optional [start_generator_frame,end_generator_frame], usable when FPS is unknown"},"required":["entity","landmark"]},"region_relation":{"description":"An entity's distance to the nearest surface of a landmark region over time.","arguments":{"entity":"entity id","landmark":"landmark id (default l1)","window":"optional: [start_s, end_s], two numbers in seconds; omit it to use the question's own time span"},"required":["entity"]},"relative_position":{"description":"Signed a-minus-b positions, not scalar distance.","arguments":{"a":"entity id","b":"reference entity id","frame":"scene|world0|camera|image|body_initial|body_current","reference":"body-frame reference entity","anchor_s":"body frame anchor seconds; default 0","window":"optional [start_s,end_s]","at_s":"optional instant in seconds","frames":"optional [start_generator_frame,end_generator_frame], usable when FPS is unknown"},"required":["a","b","frame"]},"scene_revisit":{"description":"How much of the first view is seen again at the end.","arguments":{"window":"optional: [start_s, end_s], two numbers in seconds; omit it to use the question's own time span"},"required":[]},"select":{"description":"Choose raw SAM instance numbers from ground. Group brackets then refer to selection order, not raw numbers.","arguments":{"entity":"entity id","instances":"list of instance numbers"},"required":["entity","instances"]},"track_quality":{"description":"Compare a fixed material-point cohort with the visible-surface centre and masks.","arguments":{"entity":"entity/member id","anchor_s":"optional query anchor seconds","window":"optional [start_s,end_s]","at_s":"optional instant in seconds","frames":"optional [start_generator_frame,end_generator_frame], usable when FPS is unknown"},"required":["entity"]},"view_state":{"description":"Image position, extent and all visibility intervals; requires no depth.","arguments":{"entity":"entity/member id","window":"optional [start_s,end_s]","at_s":"optional instant in seconds","frames":"optional [start_generator_frame,end_generator_frame], usable when FPS is unknown"},"required":["entity"]}}};
+const OBSERVED = {"vlm4d":{"trajectory":{"questions":179,"correct":79,"tools":{"entity_track":169,"inspect":64,"observe":30,"track_quality":2,"kinematics":1,"orbit":1,"ground":3,"select":2}},"projected_rotation":{"questions":8,"correct":2,"tools":{"projected_rotation":7,"track_quality":1,"ground":1,"inspect":8,"observe":1}},"body_rotation":{"questions":34,"correct":13,"tools":{"orientation":33,"inspect":16,"observe":1,"ground":1,"camera_motion":1}},"count_entities":{"questions":20,"correct":10,"tools":{"evaluate_predicate":15,"census":15,"inspect":36,"count_entities":26,"ground":1,"encounters":3,"merge_identity":1,"observe":3}},"range":{"questions":4,"correct":4,"tools":{"distance":5,"ground":1,"select":1}},"count_events":{"questions":16,"correct":8,"tools":{"track_quality":2,"locate_event":4,"event_reduce":2,"event_window":1,"inspect":107,"entity_track":1}},"kinematics":{"questions":8,"correct":2,"tools":{"kinematics":4,"inspect":5,"motion_profile":2}},"interaction":{"questions":3,"correct":2,"tools":{"inspect":11}},"relative_position":{"questions":18,"correct":9,"tools":{"inspect":51,"relative_position":9,"ground":2,"observe":1}},"viewpoint":{"questions":1,"correct":1,"tools":{"orientation":1}},"framing":{"questions":3,"correct":2,"tools":{"distance":1,"view_state":2}},"select_entities":{"questions":2,"correct":2,"tools":{"census":2}},"order_events":{"questions":1,"correct":0,"tools":{"inspect":10}},"locate_events":{"questions":1,"correct":1,"tools":{"locate_event":3,"ground":3,"select":3}},"visual_state":{"questions":1,"correct":1,"tools":{"inspect":1,"observe":1}},"stability":{"questions":1,"correct":0,"tools":{"inspect":2}}},"dsi":{"trajectory":{"questions":127,"correct":67,"tools":{"entity_track":133,"inspect":74,"observe":35,"ground":4,"select":2,"orientation":2,"track_quality":2}},"relative_position":{"questions":62,"correct":22,"tools":{"ground":37,"relative_position":32,"inspect":78,"observe":1,"entity_track":9,"camera_motion":2,"orientation":1,"motion_profile":1,"select":1}},"range":{"questions":24,"correct":20,"tools":{"distance":27,"ground":5,"select":3,"inspect":2,"observe":2,"track_quality":2}},"viewpoint":{"questions":17,"correct":6,"tools":{"ground":14,"orientation":15,"select":1,"relative_position":1,"elevation":3,"inspect":12,"observe":2}},"framing":{"questions":21,"correct":9,"tools":{"distance":8,"view_state":3,"inspect":12,"observe":4,"ground":9}},"body_rotation":{"questions":1,"correct":1,"tools":{"inspect":1}}}};
+const EX = {"run":"agent_v5_subset_20261014T021547Z_retry","examples":[{"file":"vlm4d_all_vlm4d_synthetic_synth-380_423.json","qid":"vlm4d_synthetic_synth-380_423","bench":"vlm4d","split":"all","source":"synthetic","kind":"trajectory","family":"motion","question":"What direction is the robotic cheetah moving towards?","correct":false,"letter":"B","gt":"A","steps":2,"tools":["entity_track"],"clip_anim":"clips/dsi_videos_synthetic_synth_380_54056169_1b3a17.webp","anim_frames":60,"anim_fps_known":true,"featured":"analysis"},{"file":"vlm4d_all_vlm4d_synthetic_synth-162_180.json","qid":"vlm4d_synthetic_synth-162_180","bench":"vlm4d","split":"all","source":"synthetic","kind":"trajectory","family":"motion","question":"Which direction is the car moving?","correct":false,"letter":"C","gt":"B","steps":2,"tools":["entity_track"],"clip_anim":"clips/dsi_videos_synthetic_synth_162_cc2f0d28_4e8158.webp","anim_frames":60,"anim_fps_known":true,"featured":"analysis"},{"file":"vlm4d_all_vlm4d_synthetic_synth-107_119.json","qid":"vlm4d_synthetic_synth-107_119","bench":"vlm4d","split":"all","source":"synthetic","kind":"trajectory","family":"motion","question":"Which direction is the bat flying?","correct":false,"letter":"D","gt":"A","steps":32,"tools":["entity_track"],"clip_anim":"clips/dsi_videos_synthetic_synth_107_cbfa7ab9_b3d59b.webp","anim_frames":60,"anim_fps_known":true,"featured":"analysis"},{"file":"dsi_std_internet_c1_internet_voackec8rvo_video-scene-00022_70a6546f.json","qid":"internet_c1_internet_voackec8rvo_video-scene-00022_70a6546f","bench":"dsi","split":"std","source":"internet","kind":"trajectory","family":"motion","question":"In this video clip, how is the woman's location moving in the 3D scene relative to his/her/its starting orientation and location?","correct":true,"letter":"B","gt":"B","steps":3,"tools":["entity_track","inspect"],"clip_anim":"clips/dsi_internet_voackec8rvo_video-scene-00022_70a6546f_4fff6e.webp","anim_frames":60,"anim_fps_known":true,"featured":"augmentations"},{"file":"dsi_hflip_internet_c1_internet_voackec8rvo_video-scene-00022_70a6546f.json","qid":"internet_c1_internet_voackec8rvo_video-scene-00022_70a6546f","bench":"dsi","split":"hflip","source":"internet","kind":"trajectory","family":"motion","question":"In this video clip, how is the woman's location moving in the 3D scene relative to his/her/its starting orientation and location?","correct":true,"letter":"B","gt":"B","steps":3,"tools":["entity_track","inspect"],"clip_anim":"clips/dsi_internet_voackec8rvo_video-scene-00022_70a6546f_3daa2d.webp","anim_frames":60,"anim_fps_known":true,"featured":"augmentations"},{"file":"dsi_reverse_internet_c1_internet_voackec8rvo_video-scene-00022_70a6546f.json","qid":"internet_c1_internet_voackec8rvo_video-scene-00022_70a6546f","bench":"dsi","split":"reverse","source":"internet","kind":"trajectory","family":"motion","question":"In this video clip, how is the woman's location moving in the 3D scene relative to his/her/its starting orientation and location?","correct":false,"letter":"A","gt":"B","steps":4,"tools":["entity_track","inspect"],"clip_anim":"clips/dsi_internet_voackec8rvo_video-scene-00022_70a6546f_f5e1a8.webp","anim_frames":60,"anim_fps_known":true,"featured":"augmentations"},{"file":"dsi_reverse_hflip_internet_c1_internet_voackec8rvo_video-scene-00022_70a6546f.json","qid":"internet_c1_internet_voackec8rvo_video-scene-00022_70a6546f","bench":"dsi","split":"reverse_hflip","source":"internet","kind":"trajectory","family":"motion","question":"In this video clip, how is the woman's location moving in the 3D scene relative to his/her/its starting orientation and location?","correct":false,"letter":"A","gt":"B","steps":3,"tools":["entity_track","inspect"],"clip_anim":"clips/dsi_internet_voackec8rvo_video-scene-00022_70a6546f_855a5f.webp","anim_frames":60,"anim_fps_known":true,"featured":"augmentations"},{"file":"dsi_std_SynFMC_c0_synfmc_rendered_traj_results_dynamic_196_video_480p_618fcb35.json","qid":"SynFMC_c0_synfmc_rendered_traj_results_dynamic_196_video_480p_618fcb35","bench":"dsi","split":"std","source":"SynFMC","kind":"body_rotation","family":"motion","question":"In this video clip, how is the toy_plane's location moving in the 3D scene relative to his/her/its starting orientation and location?","correct":true,"letter":"D","gt":"D","steps":2,"tools":["inspect"],"clip_anim":"clips/dsi_synfmc_rendered_traj_results_dynamic_196_video_480p_618fcb35_69d91a.webp","anim_frames":60,"anim_fps_known":true},{"file":"dsi_reverse_internet_c3_internet_cba1hwwgtby_video-scene-00025_8b704258.json","qid":"internet_c3_internet_cba1hwwgtby_video-scene-00025_8b704258","bench":"dsi","split":"reverse","source":"internet","kind":"framing","family":"view","question":"In this video clip, relative to its starting orientation and location, how is the observer's location moving?","correct":false,"letter":"B","gt":"A","steps":9,"tools":["distance","ground"],"clip_anim":"clips/dsi_internet_cba1hwwgtby_video-scene-00025_8b704258_c3b119.webp","anim_frames":60,"anim_fps_known":true},{"file":"dsi_reverse_hflip_internet_c2_internet_es9kiazjvbe_video-scene-00001_6c6a6c53.json","qid":"internet_c2_internet_es9kiazjvbe_video-scene-00001_6c6a6c53","bench":"dsi","split":"reverse_hflip","source":"internet","kind":"framing","family":"view","question":"In this video clip, relative to its starting orientation and location, how is the observer's location moving?","correct":false,"letter":"D","gt":"B","steps":4,"tools":[],"clip_anim":"clips/dsi_internet_es9kiazjvbe_video-scene-00001_6c6a6c53_070d01.webp","anim_frames":60,"anim_fps_known":true},{"file":"dsi_std_internet_c3_internet_ebpkuvycxxo_video-scene-00021_d1eb6916.json","qid":"internet_c3_internet_ebpkuvycxxo_video-scene-00021_d1eb6916","bench":"dsi","split":"std","source":"internet","kind":"framing","family":"view","question":"In this video clip, relative to its starting orientation and location, how is the observer's location moving?","correct":false,"letter":"A","gt":"D","steps":4,"tools":["distance"],"clip_anim":"clips/dsi_internet_ebpkuvycxxo_video-scene-00021_d1eb6916_8c2460.webp","anim_frames":60,"anim_fps_known":true},{"file":"dsi_reverse_k700_c3_driving_tractor_94yj3fmpez8_000028_000038_video-scene-00000_d7dc2388.json","qid":"k700_c3_driving_tractor_94yj3fmpez8_000028_000038_video-scene-00000_d7dc2388","bench":"dsi","split":"reverse","source":"k700","kind":"framing","family":"view","question":"In this video clip, relative to its starting orientation and location, how is the observer's location moving?","correct":false,"letter":"D","gt":"C","steps":5,"tools":["inspect","inspect"],"clip_anim":"clips/dsi_driving_tractor_94yj3fmpez8_000028_000038_video-scene-00000_d7dc2388_598c1e.webp","anim_frames":60,"anim_fps_known":true},{"file":"dsi_hflip_k700_c3_driving_tractor_94yj3fmpez8_000028_000038_video-scene-00000_d7dc2388.json","qid":"k700_c3_driving_tractor_94yj3fmpez8_000028_000038_video-scene-00000_d7dc2388","bench":"dsi","split":"hflip","source":"k700","kind":"framing","family":"view","question":"In this video clip, relative to its starting orientation and location, how is the observer's location moving?","correct":false,"letter":"D","gt":"C","steps":7,"tools":["inspect","inspect"],"clip_anim":"clips/dsi_driving_tractor_94yj3fmpez8_000028_000038_video-scene-00000_d7dc2388_1fdce6.webp","anim_frames":60,"anim_fps_known":true},{"file":"dsi_reverse_hflip_SynFMC_c3_synfmc_rendered_traj_results_dynamic_110_video_480p_0fe0a73c.json","qid":"SynFMC_c3_synfmc_rendered_traj_results_dynamic_110_video_480p_0fe0a73c","bench":"dsi","split":"reverse_hflip","source":"SynFMC","kind":"framing","family":"view","question":"In this video clip, relative to its starting orientation and location, how is the observer's location moving?","correct":true,"letter":"C","gt":"C","steps":8,"tools":["ground"],"clip_anim":"clips/dsi_synfmc_rendered_traj_results_dynamic_110_video_480p_0fe0a73c_6c6ac4.webp","anim_frames":60,"anim_fps_known":true},{"file":"dsi_reverse_SynFMC_c3_synfmc_rendered_traj_results_dynamic_110_video_480p_0fe0a73c.json","qid":"SynFMC_c3_synfmc_rendered_traj_results_dynamic_110_video_480p_0fe0a73c","bench":"dsi","split":"reverse","source":"SynFMC","kind":"framing","family":"view","question":"In this video clip, relative to its starting orientation and location, how is the observer's location moving?","correct":false,"letter":"D","gt":"C","steps":6,"tools":["ground","inspect","observe"],"clip_anim":"clips/dsi_synfmc_rendered_traj_results_dynamic_110_video_480p_0fe0a73c_6c87e8.webp","anim_frames":60,"anim_fps_known":true},{"file":"dsi_reverse_hflip_internet_c4_internet_87ihlp0ykpm_video-scene-00045_e11eeed7.json","qid":"internet_c4_internet_87ihlp0ykpm_video-scene-00045_e11eeed7","bench":"dsi","split":"reverse_hflip","source":"internet","kind":"range","family":"spatial","question":"How does the distance between the observer and the dragon change in this video?","correct":true,"letter":"B","gt":"B","steps":6,"tools":["distance","ground","inspect","distance","observe"],"clip_anim":"clips/dsi_internet_87ihlp0ykpm_video-scene-00045_e11eeed7_68524a.webp","anim_frames":60,"anim_fps_known":true},{"file":"dsi_reverse_hflip_CameraBench_c4_camerabench_m0jmssq5ptw.3.16_b2d646a8.json","qid":"CameraBench_c4_camerabench_m0jmssq5ptw.3.16_b2d646a8","bench":"dsi","split":"reverse_hflip","source":"CameraBench","kind":"range","family":"spatial","question":"How does the distance between the observer and the man change in this video?","correct":false,"letter":"A","gt":"D","steps":2,"tools":["distance"],"clip_anim":"clips/dsi_camerabench_m0jmssq5ptw.3.16_b2d646a8_1ac555.webp","anim_frames":60,"anim_fps_known":true},{"file":"dsi_reverse_llava178k_c4_videos_youtube_video_2024_ytb_ejn2dafb4pw_video-scene-00000_73262aa4.json","qid":"llava178k_c4_videos_youtube_video_2024_ytb_ejn2dafb4pw_video-scene-00000_73262aa4","bench":"dsi","split":"reverse","source":"llava178k","kind":"range","family":"spatial","question":"How does the distance between the observer and the dog change in this video?","correct":true,"letter":"A","gt":"A","steps":2,"tools":["distance"],"clip_anim":"clips/dsi_videos_youtube_video_2024_ytb_ejn2dafb4pw_video-scene-00000_73262aa4_8b4481.webp","anim_frames":60,"anim_fps_known":true},{"file":"dsi_std_k700_c4_k700_dodgeball_i7dapgamvm0_000050_000060_video-scene-00003_0d7c73e6.json","qid":"k700_c4_k700_dodgeball_i7dapgamvm0_000050_000060_video-scene-00003_0d7c73e6","bench":"dsi","split":"std","source":"k700","kind":"range","family":"spatial","question":"How does the distance between the observer and the man change in this video?","correct":true,"letter":"B","gt":"B","steps":2,"tools":["distance"],"clip_anim":"clips/dsi_k700_dodgeball_i7dapgamvm0_000050_000060_video-scene-00003_0d7c73e6_af91d8.webp","anim_frames":60,"anim_fps_known":true},{"file":"dsi_reverse_CameraBench_c4_camerabench_m0jmssq5ptw.3.16_b2d646a8.json","qid":"CameraBench_c4_camerabench_m0jmssq5ptw.3.16_b2d646a8","bench":"dsi","split":"reverse","source":"CameraBench","kind":"range","family":"spatial","question":"How does the distance between the observer and the man change in this video?","correct":true,"letter":"D","gt":"D","steps":2,"tools":["distance"],"clip_anim":"clips/dsi_camerabench_m0jmssq5ptw.3.16_b2d646a8_86b2cf.webp","anim_frames":60,"anim_fps_known":true},{"file":"dsi_std_internet_c4_internet_87ihlp0ykpm_video-scene-00045_e11eeed7.json","qid":"internet_c4_internet_87ihlp0ykpm_video-scene-00045_e11eeed7","bench":"dsi","split":"std","source":"internet","kind":"range","family":"spatial","question":"How does the distance between the observer and the dragon change in this video?","correct":true,"letter":"B","gt":"B","steps":5,"tools":["distance","ground","select","distance"],"clip_anim":"clips/dsi_internet_87ihlp0ykpm_video-scene-00045_e11eeed7_e216a4.webp","anim_frames":60,"anim_fps_known":true},{"file":"dsi_hflip_CameraBench_c4_camerabench_m0jmssq5ptw.3.16_b2d646a8.json","qid":"CameraBench_c4_camerabench_m0jmssq5ptw.3.16_b2d646a8","bench":"dsi","split":"hflip","source":"CameraBench","kind":"range","family":"spatial","question":"How does the distance between the observer and the man change in this video?","correct":true,"letter":"D","gt":"D","steps":2,"tools":["distance"],"clip_anim":"clips/dsi_camerabench_m0jmssq5ptw.3.16_b2d646a8_d213bb.webp","anim_frames":60,"anim_fps_known":true},{"file":"dsi_hflip_internet_c3_internet_ibcdmhwry4m_video-scene-00002_77ae91ee.json","qid":"internet_c3_internet_ibcdmhwry4m_video-scene-00002_77ae91ee","bench":"dsi","split":"hflip","source":"internet","kind":"relative_position","family":"spatial","question":"In this video clip, relative to its starting orientation and location, how is the observer's location moving?","correct":false,"letter":"D","gt":"A","steps":9,"tools":["ground","inspect"],"clip_anim":"clips/dsi_internet_ibcdmhwry4m_video-scene-00002_77ae91ee_5c639f.webp","anim_frames":60,"anim_fps_known":true},{"file":"dsi_hflip_k700_c2_ding_snow_blower_loo790fa_00_000026_000036_video-scene-00000_289e0588.json","qid":"k700_c2_ding_snow_blower_loo790fa_00_000026_000036_video-scene-00000_289e0588","bench":"dsi","split":"hflip","source":"k700","kind":"relative_position","family":"spatial","question":"In this video clip, relative to its starting orientation and location, how is the observer's location moving?","correct":true,"letter":"B","gt":"B","steps":7,"tools":["relative_position"],"clip_anim":"clips/dsi_ding_snow_blower_loo790fa_00_000026_000036_video-scene-00000_289e0588_943128.webp","anim_frames":60,"anim_fps_known":true},{"file":"dsi_reverse_hflip_k700_c2_ding_snow_blower_loo790fa_00_000026_000036_video-scene-00000_289e0588.json","qid":"k700_c2_ding_snow_blower_loo790fa_00_000026_000036_video-scene-00000_289e0588","bench":"dsi","split":"reverse_hflip","source":"k700","kind":"relative_position","family":"spatial","question":"In this video clip, relative to its starting orientation and location, how is the observer's location moving?","correct":true,"letter":"B","gt":"B","steps":10,"tools":["ground","ground"],"clip_anim":"clips/dsi_ding_snow_blower_loo790fa_00_000026_000036_video-scene-00000_289e0588_b1befd.webp","anim_frames":60,"anim_fps_known":true},{"file":"dsi_hflip_internet_c3_internet_96nmjhvbaxc_video-scene-00019_327cf75f.json","qid":"internet_c3_internet_96nmjhvbaxc_video-scene-00019_327cf75f","bench":"dsi","split":"hflip","source":"internet","kind":"relative_position","family":"spatial","question":"In this video clip, relative to its starting orientation and location, how is the observer's location moving?","correct":false,"letter":"A","gt":"B","steps":0,"tools":[],"clip_anim":"clips/dsi_internet_96nmjhvbaxc_video-scene-00019_327cf75f_08a261.webp","anim_frames":60,"anim_fps_known":true},{"file":"dsi_hflip_CameraBench_c3_camerabench_as8lt-q2_e8.0.0_23880228.json","qid":"CameraBench_c3_camerabench_as8lt-q2_e8.0.0_23880228","bench":"dsi","split":"hflip","source":"CameraBench","kind":"relative_position","family":"spatial","question":"In this video clip, relative to its starting orientation and location, how is the observer's location moving?","correct":false,"letter":"D","gt":"C","steps":8,"tools":["ground","inspect"],"clip_anim":"clips/dsi_camerabench_as8lt-q2_e8.0.0_23880228_84b870.webp","anim_frames":60,"anim_fps_known":true},{"file":"dsi_reverse_hflip_llava178k_c5_videos_youtube_video_2024_ytb_ulol_nv9rw4_video-scene-00001_07c43ccb.json","qid":"llava178k_c5_videos_youtube_video_2024_ytb_ulol_nv9rw4_video-scene-00001_07c43ccb","bench":"dsi","split":"reverse_hflip","source":"llava178k","kind":"relative_position","family":"spatial","question":"In this video, how does the observer's position change relative to the man's own orientation?","correct":false,"letter":"C","gt":"A","steps":3,"tools":["relative_position","relative_position"],"clip_anim":"clips/dsi_videos_youtube_video_2024_ytb_ulol_nv9rw4_video-scene-00001_07c43ccb_a2bb0e.webp","anim_frames":60,"anim_fps_known":true},{"file":"dsi_reverse_internet_c2_internet_nfyceifgplu_video-scene-00002_febc6441.json","qid":"internet_c2_internet_nfyceifgplu_video-scene-00002_febc6441","bench":"dsi","split":"reverse","source":"internet","kind":"relative_position","family":"spatial","question":"In this video clip, relative to its starting orientation and location, how is the observer's location moving?","correct":false,"letter":"C","gt":"D","steps":11,"tools":["ground","ground","inspect"],"clip_anim":"clips/dsi_internet_nfyceifgplu_video-scene-00002_febc6441_6c8a44.webp","anim_frames":60,"anim_fps_known":true},{"file":"dsi_hflip_llava178k_c0_videos_youtube_video_2024_ytb_6ipqlzet3bo_video-scene-00000_6137461e.json","qid":"llava178k_c0_videos_youtube_video_2024_ytb_6ipqlzet3bo_video-scene-00000_6137461e","bench":"dsi","split":"hflip","source":"llava178k","kind":"trajectory","family":"motion","question":"In this video clip, how is the harvester's location moving in the 3D scene relative to his/her/its starting orientation and location?","correct":true,"letter":"C","gt":"C","steps":4,"tools":["entity_track","inspect","observe"],"clip_anim":"clips/dsi_videos_youtube_video_2024_ytb_6ipqlzet3bo_video-scene-00000_6137461e_19ee9b.webp","anim_frames":60,"anim_fps_known":true},{"file":"dsi_std_internet_c0_internet_dnlc7wp-l6m_video-scene-00039_6954ae8f.json","qid":"internet_c0_internet_dnlc7wp-l6m_video-scene-00039_6954ae8f","bench":"dsi","split":"std","source":"internet","kind":"trajectory","family":"motion","question":"In this video clip, how is the character's location moving in the 3D scene relative to his/her/its own starting orientation and location?","correct":true,"letter":"B","gt":"B","steps":6,"tools":["entity_track","inspect","inspect"],"clip_anim":"clips/dsi_internet_dnlc7wp-l6m_video-scene-00039_6954ae8f_b89364.webp","anim_frames":60,"anim_fps_known":true},{"file":"dsi_reverse_internet_c1_internet_6vnl2ndyvfq_video-scene-00049_5f16dedf.json","qid":"internet_c1_internet_6vnl2ndyvfq_video-scene-00049_5f16dedf","bench":"dsi","split":"reverse","source":"internet","kind":"trajectory","family":"motion","question":"In this video clip, how is the aircraft's location moving in the 3D scene relative to his/her/its starting orientation and location?","correct":false,"letter":"D","gt":"B","steps":3,"tools":["entity_track","inspect"],"clip_anim":"clips/dsi_internet_6vnl2ndyvfq_video-scene-00049_5f16dedf_4ea361.webp","anim_frames":60,"anim_fps_known":true},{"file":"dsi_reverse_internet_c0_internet_dnlc7wp-l6m_video-scene-00039_6954ae8f.json","qid":"internet_c0_internet_dnlc7wp-l6m_video-scene-00039_6954ae8f","bench":"dsi","split":"reverse","source":"internet","kind":"trajectory","family":"motion","question":"In this video clip, how is the character's location moving in the 3D scene relative to his/her/its own starting orientation and location?","correct":false,"letter":"D","gt":"B","steps":6,"tools":["entity_track","orientation"],"clip_anim":"clips/dsi_internet_dnlc7wp-l6m_video-scene-00039_6954ae8f_e54eae.webp","anim_frames":60,"anim_fps_known":true},{"file":"dsi_std_llava178k_c1_videos_youtube_video_2024_ytb_4nwcgjxvuwg_video-scene-00000_2ca2ab4b.json","qid":"llava178k_c1_videos_youtube_video_2024_ytb_4nwcgjxvuwg_video-scene-00000_2ca2ab4b","bench":"dsi","split":"std","source":"llava178k","kind":"trajectory","family":"motion","question":"In this video clip, how is the bike's location moving in the 3D scene relative to his/her/its starting orientation and location?","correct":true,"letter":"C","gt":"C","steps":4,"tools":["entity_track","inspect","observe"],"clip_anim":"clips/dsi_videos_youtube_video_2024_ytb_4nwcgjxvuwg_video-scene-00000_2ca2ab4b_630efa.webp","anim_frames":60,"anim_fps_known":true},{"file":"dsi_reverse_internet_c1_internet_o8hhe92h3vc_video-scene-00022_2ce3dfae.json","qid":"internet_c1_internet_o8hhe92h3vc_video-scene-00022_2ce3dfae","bench":"dsi","split":"reverse","source":"internet","kind":"trajectory","family":"motion","question":"In this video clip, how is the woman's location moving in the 3D scene relative to his/her/its starting orientation and location?","correct":false,"letter":"A","gt":"B","steps":2,"tools":["entity_track"],"clip_anim":"clips/dsi_internet_o8hhe92h3vc_video-scene-00022_2ce3dfae_0ebf43.webp","anim_frames":60,"anim_fps_known":true},{"file":"dsi_reverse_hflip_SynFMC_c2_synfmc_rendered_traj_results_dynamic_81_video_480p_1996b0bf.json","qid":"SynFMC_c2_synfmc_rendered_traj_results_dynamic_81_video_480p_1996b0bf","bench":"dsi","split":"reverse_hflip","source":"SynFMC","kind":"viewpoint","family":"spatial","question":"In this video clip, relative to its starting orientation and location, how is the observer's location moving?","correct":false,"letter":"C","gt":"A","steps":5,"tools":["orientation","inspect"],"clip_anim":"clips/dsi_synfmc_rendered_traj_results_dynamic_81_video_480p_1996b0bf_cdceb2.webp","anim_frames":60,"anim_fps_known":true},{"file":"dsi_std_SynFMC_c2_synfmc_rendered_traj_results_dynamic_81_video_480p_1996b0bf.json","qid":"SynFMC_c2_synfmc_rendered_traj_results_dynamic_81_video_480p_1996b0bf","bench":"dsi","split":"std","source":"SynFMC","kind":"viewpoint","family":"spatial","question":"In this video clip, relative to its starting orientation and location, how is the observer's location moving?","correct":false,"letter":"C","gt":"A","steps":5,"tools":["orientation","inspect"],"clip_anim":"clips/dsi_synfmc_rendered_traj_results_dynamic_81_video_480p_1996b0bf_d52cfd.webp","anim_frames":60,"anim_fps_known":true},{"file":"dsi_hflip_SynFMC_c2_synfmc_rendered_traj_results_dynamic_81_video_480p_1996b0bf.json","qid":"SynFMC_c2_synfmc_rendered_traj_results_dynamic_81_video_480p_1996b0bf","bench":"dsi","split":"hflip","source":"SynFMC","kind":"viewpoint","family":"spatial","question":"In this video clip, relative to its starting orientation and location, how is the observer's location moving?","correct":false,"letter":"B","gt":"A","steps":9,"tools":["orientation","ground","ground","select","relative_position"],"clip_anim":"clips/dsi_synfmc_rendered_traj_results_dynamic_81_video_480p_1996b0bf_a5f603.webp","anim_frames":60,"anim_fps_known":true},{"file":"dsi_reverse_CameraBench_c5_camerabench_0tioyn7wkua.3.1_d30f6976.json","qid":"CameraBench_c5_camerabench_0tioyn7wkua.3.1_d30f6976","bench":"dsi","split":"reverse","source":"CameraBench","kind":"viewpoint","family":"spatial","question":"In this video, how does the observer's position change relative to the character's own orientation?","correct":true,"letter":"B","gt":"B","steps":4,"tools":["inspect","observe"],"clip_anim":"clips/dsi_camerabench_0tioyn7wkua.3.1_d30f6976_f35316.webp","anim_frames":42,"anim_fps_known":true},{"file":"dsi_hflip_CameraBench_c5_camerabench_0tioyn7wkua.3.1_d30f6976.json","qid":"CameraBench_c5_camerabench_0tioyn7wkua.3.1_d30f6976","bench":"dsi","split":"hflip","source":"CameraBench","kind":"viewpoint","family":"spatial","question":"In this video, how does the observer's position change relative to the character's own orientation?","correct":true,"letter":"B","gt":"B","steps":6,"tools":["ground","orientation"],"clip_anim":"clips/dsi_camerabench_0tioyn7wkua.3.1_d30f6976_146de0.webp","anim_frames":42,"anim_fps_known":true},{"file":"dsi_reverse_internet_c2_internet_dnlc7wp-l6m_video-scene-00027_70849095.json","qid":"internet_c2_internet_dnlc7wp-l6m_video-scene-00027_70849095","bench":"dsi","split":"reverse","source":"internet","kind":"viewpoint","family":"spatial","question":"In this video clip, relative to its starting orientation and location, how is the observer's location moving?","correct":false,"letter":"A","gt":"B","steps":5,"tools":["elevation","ground"],"clip_anim":"clips/dsi_internet_dnlc7wp-l6m_video-scene-00027_70849095_cf8e1b.webp","anim_frames":60,"anim_fps_known":true},{"file":"dsi_hflip_internet_c2_internet_dnlc7wp-l6m_video-scene-00027_70849095.json","qid":"internet_c2_internet_dnlc7wp-l6m_video-scene-00027_70849095","bench":"dsi","split":"hflip","source":"internet","kind":"viewpoint","family":"spatial","question":"In this video clip, relative to its starting orientation and location, how is the observer's location moving?","correct":true,"letter":"B","gt":"B","steps":15,"tools":["orientation","ground","ground","elevation","elevation"],"clip_anim":"clips/dsi_internet_dnlc7wp-l6m_video-scene-00027_70849095_47ad88.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_davis-classic-car_166.json","qid":"vlm4d_real_davis-classic-car_166","bench":"vlm4d","split":"all","source":"davis","kind":"body_rotation","family":"motion","question":"Is the car turining to the left or right from its own perspective?","correct":false,"letter":"C","gt":"D","steps":4,"tools":["orientation","inspect","observe"],"clip_anim":"clips/dsi_videos_real_davis_classic-car_986b2c99_0ccfd4.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_synthetic_synth-006_7.json","qid":"vlm4d_synthetic_synth-006_7","bench":"vlm4d","split":"all","source":"synthetic","kind":"body_rotation","family":"motion","question":"Which way is the robot scorpion rotating?","correct":false,"letter":"D","gt":"B","steps":2,"tools":["orientation"],"clip_anim":"clips/dsi_videos_synthetic_synth_006_8a49d762_2129a3.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_synthetic_synth-171_190.json","qid":"vlm4d_synthetic_synth-171_190","bench":"vlm4d","split":"all","source":"synthetic","kind":"body_rotation","family":"motion","question":"Which direction did the insect turn?","correct":true,"letter":"D","gt":"D","steps":2,"tools":["orientation"],"clip_anim":"clips/dsi_videos_synthetic_synth_171_7f52148e_7e28be.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_ego4d-clip-251_1317.json","qid":"vlm4d_real_ego4d-clip-251_1317","bench":"vlm4d","split":"all","source":"ego4d","kind":"body_rotation","family":"motion","question":"Which rotational direction did the person turn to place the knife?","correct":false,"letter":"B","gt":"D","steps":4,"tools":["inspect","orientation"],"clip_anim":"clips/dsi_videos_real_ego4d_clip_251_1aece313_fed672.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_davis-landing_422.json","qid":"vlm4d_real_davis-landing_422","bench":"vlm4d","split":"all","source":"davis","kind":"body_rotation","family":"motion","question":"What direction did the men in green trun their heads to?","correct":true,"letter":"B","gt":"B","steps":3,"tools":["inspect","orientation"],"clip_anim":"clips/dsi_videos_real_davis_landing_0ea8bd2f_3c5bd1.webp","anim_frames":35,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_davis-libby_428.json","qid":"vlm4d_real_davis-libby_428","bench":"vlm4d","split":"all","source":"davis","kind":"body_rotation","family":"motion","question":"Which way is the dog spinning?","correct":false,"letter":"C","gt":"A","steps":2,"tools":["orientation"],"clip_anim":"clips/dsi_videos_real_davis_libby_9708e81a_f42c55.webp","anim_frames":49,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_youtube-vos-youtube039_852.json","qid":"vlm4d_real_youtube-vos-youtube039_852","bench":"vlm4d","split":"all","source":"youtube-vos","kind":"body_rotation","family":"motion","question":"Which direction did the parrot turn from the camera perspective?","correct":true,"letter":"B","gt":"B","steps":3,"tools":["inspect","orientation"],"clip_anim":"clips/dsi_videos_real_youtube-vos_youtube039_4929524b_b3dc56.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_davis-disc-jockey_203.json","qid":"vlm4d_real_davis-disc-jockey_203","bench":"vlm4d","split":"all","source":"davis","kind":"count_entities","family":"entity_sets","question":"How many people are facing to the left in the video?","correct":true,"letter":"D","gt":"D","steps":5,"tools":["evaluate_predicate","evaluate_predicate"],"clip_anim":"clips/dsi_videos_real_davis_disc-jockey_90eda0d7_fa3f7f.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_davis-ocean-birds_542.json","qid":"vlm4d_real_davis-ocean-birds_542","bench":"vlm4d","split":"all","source":"davis","kind":"count_entities","family":"entity_sets","question":"How many birds are moving to the left?","correct":true,"letter":"B","gt":"B","steps":8,"tools":["census","evaluate_predicate","evaluate_predicate","count_entities","inspect","count_entities"],"clip_anim":"clips/dsi_videos_real_davis_ocean-birds_62da6f54_3567a8.webp","anim_frames":35,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_davis-running_612.json","qid":"vlm4d_real_davis-running_612","bench":"vlm4d","split":"all","source":"davis","kind":"count_entities","family":"entity_sets","question":"How many people are running to the left?","correct":true,"letter":"C","gt":"C","steps":3,"tools":["census","evaluate_predicate"],"clip_anim":"clips/dsi_videos_real_davis_running_d1db8138_0e79d6.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_davis-gold-fish_299.json","qid":"vlm4d_real_davis-gold-fish_299","bench":"vlm4d","split":"all","source":"davis","kind":"count_entities","family":"entity_sets","question":"How many fishes are swimming to the right?","correct":false,"letter":null,"gt":"B","steps":6,"tools":["census","evaluate_predicate","count_entities","inspect"],"clip_anim":"clips/dsi_videos_real_davis_gold-fish_81e28c8a_655d3d.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_davis-juggle_370.json","qid":"vlm4d_real_davis-juggle_370","bench":"vlm4d","split":"all","source":"davis","kind":"count_entities","family":"entity_sets","question":"How many people are moving to the right?","correct":false,"letter":"D","gt":"A","steps":7,"tools":["census","evaluate_predicate","count_entities","inspect"],"clip_anim":"clips/dsi_videos_real_davis_juggle_cd626e03_1975ba.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_davis-dog-agility_214.json","qid":"vlm4d_real_davis-dog-agility_214","bench":"vlm4d","split":"all","source":"davis","kind":"count_entities","family":"entity_sets","question":"How many poles does the dog run through?","correct":false,"letter":"C","gt":"D","steps":32,"tools":["census","inspect","encounters","inspect","inspect","inspect","count_entities","inspect","inspect","encounters","inspect","inspect","count_entities","inspect","encounters","inspect","inspect","inspect","inspect"],"clip_anim":"clips/dsi_videos_real_davis_dog-agility_53c84af3_a3f96a.webp","anim_frames":25,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_davis-carousel_107.json","qid":"vlm4d_real_davis-carousel_107","bench":"vlm4d","split":"all","source":"davis","kind":"count_entities","family":"entity_sets","question":"How many toy horses are turning clockwise?","correct":true,"letter":"C","gt":"C","steps":8,"tools":["census","inspect","evaluate_predicate","count_entities","inspect"],"clip_anim":"clips/dsi_videos_real_davis_carousel_a4eefa49_79785a.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_ego4d-clip-296_1367.json","qid":"vlm4d_real_ego4d-clip-296_1367","bench":"vlm4d","split":"all","source":"ego4d","kind":"count_events","family":"events","question":"How many spoons of salt did he put in with his left hand?","correct":true,"letter":"B","gt":"B","steps":32,"tools":["inspect","locate_event","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect"],"clip_anim":"clips/dsi_videos_real_ego4d_clip_296_91f3a439_002aff.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_ego4d-clip-087_1091.json","qid":"vlm4d_real_ego4d-clip-087_1091","bench":"vlm4d","split":"all","source":"ego4d","kind":"count_events","family":"events","question":"How many darts does the person throw with their right hand?","correct":true,"letter":"A","gt":"A","steps":32,"tools":["locate_event","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect"],"clip_anim":"clips/dsi_videos_real_ego4d_clip_087_54c28655_05a26b.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_davis-swing-boy_717.json","qid":"vlm4d_real_davis-swing-boy_717","bench":"vlm4d","split":"all","source":"davis","kind":"count_events","family":"events","question":"How many times did the person swing towards the camera?","correct":false,"letter":"A","gt":"C","steps":32,"tools":["inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect"],"clip_anim":"clips/dsi_videos_real_davis_swing-boy_aa7d4224_c07788.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_ego4d-clip-273_1341.json","qid":"vlm4d_real_ego4d-clip-273_1341","bench":"vlm4d","split":"all","source":"ego4d","kind":"count_events","family":"events","question":"How many spoons of soup were poured in from the left side of the cup?","correct":false,"letter":"C","gt":"A","steps":32,"tools":["inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect"],"clip_anim":"clips/dsi_videos_real_ego4d_clip_273_23105e2a_c55bb5.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_davis-swing_714.json","qid":"vlm4d_real_davis-swing_714","bench":"vlm4d","split":"all","source":"davis","kind":"count_events","family":"events","question":"How many times did the person swing to the right?","correct":true,"letter":"B","gt":"B","steps":7,"tools":[],"clip_anim":"clips/dsi_videos_real_davis_swing_4a1f6636_b5766e.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_ego4d-clip-265_1331.json","qid":"vlm4d_real_ego4d-clip-265_1331","bench":"vlm4d","split":"all","source":"ego4d","kind":"count_events","family":"events","question":"How many spoons of salt were put with the right hand?","correct":false,"letter":"C","gt":"B","steps":32,"tools":[],"clip_anim":"clips/dsi_videos_real_ego4d_clip_265_aea78558_dfecc9.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_davis-horsejump-high_327.json","qid":"vlm4d_real_davis-horsejump-high_327","bench":"vlm4d","split":"all","source":"davis","kind":"count_events","family":"events","question":"How many times does the horse jump to the right?","correct":true,"letter":"A","gt":"A","steps":32,"tools":["inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect"],"clip_anim":"clips/dsi_videos_real_davis_horsejump-high_4f2a0c43_538911.webp","anim_frames":50,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_davis-kids-turning_398.json","qid":"vlm4d_real_davis-kids-turning_398","bench":"vlm4d","split":"all","source":"davis","kind":"framing","family":"view","question":"Is the camera rotating clockwise or counter-clockwise around the girl?","correct":true,"letter":"C","gt":"C","steps":4,"tools":["distance"],"clip_anim":"clips/dsi_videos_real_davis_kids-turning_0d97d655_eac448.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_youtube-vos-youtube058_877.json","qid":"vlm4d_real_youtube-vos-youtube058_877","bench":"vlm4d","split":"all","source":"youtube-vos","kind":"framing","family":"view","question":"What direction is the camera view rotating?","correct":true,"letter":"D","gt":"D","steps":3,"tools":["view_state"],"clip_anim":"clips/dsi_videos_real_youtube-vos_youtube058_9db85df3_f90e60.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_davis-lindy-hop_431.json","qid":"vlm4d_real_davis-lindy-hop_431","bench":"vlm4d","split":"all","source":"davis","kind":"framing","family":"view","question":"In which direction did the camera turn towards?","correct":false,"letter":"D","gt":"A","steps":4,"tools":["view_state"],"clip_anim":"clips/dsi_videos_real_davis_lindy-hop_173aa7b3_e5b1c1.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_ego4d-clip-019_969.json","qid":"vlm4d_real_ego4d-clip-019_969","bench":"vlm4d","split":"all","source":"ego4d","kind":"interaction","family":"visual","question":"Which hand does he pick up the phone?","correct":true,"letter":"D","gt":"D","steps":8,"tools":["inspect"],"clip_anim":"clips/dsi_videos_real_ego4d_clip_019_ff642972_1fb50d.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_ego4d-clip-029_982.json","qid":"vlm4d_real_ego4d-clip-029_982","bench":"vlm4d","split":"all","source":"ego4d","kind":"interaction","family":"visual","question":"Which hand does he use to pick up the towel?","correct":true,"letter":"D","gt":"D","steps":6,"tools":["inspect"],"clip_anim":"clips/dsi_videos_real_ego4d_clip_029_e7d54b66_159002.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_davis-drone_258.json","qid":"vlm4d_real_davis-drone_258","bench":"vlm4d","split":"all","source":"davis","kind":"interaction","family":"visual","question":"Did the person pick up the drone with their left or right hand from their perspective?","correct":false,"letter":"A","gt":"B","steps":32,"tools":["inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect"],"clip_anim":"clips/dsi_videos_real_davis_drone_83c12d4a_2b9ee5.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_davis-lucia_449.json","qid":"vlm4d_real_davis-lucia_449","bench":"vlm4d","split":"all","source":"davis","kind":"kinematics","family":"motion","question":"How many steps did the person take to the right?","correct":false,"letter":"B","gt":"A","steps":4,"tools":["inspect","motion_profile","inspect"],"clip_anim":"clips/dsi_videos_real_davis_lucia_07bbd7c9_cc7cac.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_davis-dog-control_221.json","qid":"vlm4d_real_davis-dog-control_221","bench":"vlm4d","split":"all","source":"davis","kind":"kinematics","family":"motion","question":"Is the woman with the microphone coming closer or moving further away?","correct":true,"letter":"B","gt":"B","steps":2,"tools":["kinematics"],"clip_anim":"clips/dsi_videos_real_davis_dog-control_e73d7969_ae0ca2.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_davis-motorbike-race_522.json","qid":"vlm4d_real_davis-motorbike-race_522","bench":"vlm4d","split":"all","source":"davis","kind":"kinematics","family":"motion","question":"Are the bikers moving towards or away from the camera?","correct":false,"letter":"C","gt":"A","steps":7,"tools":["inspect","motion_profile","inspect"],"clip_anim":"clips/dsi_videos_real_davis_motorbike-race_a91378b1_b548e9.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_youtube-vos-youtube078_906.json","qid":"vlm4d_real_youtube-vos-youtube078_906","bench":"vlm4d","split":"all","source":"youtube-vos","kind":"kinematics","family":"motion","question":"Are the cars coming closer or going further away?","correct":false,"letter":"C","gt":"A","steps":2,"tools":["kinematics"],"clip_anim":"clips/dsi_videos_real_youtube-vos_youtube078_3f133686_ce8e42.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_ego4d-clip-060_1049.json","qid":"vlm4d_real_ego4d-clip-060_1049","bench":"vlm4d","split":"all","source":"ego4d","kind":"kinematics","family":"motion","question":"Is the runner running at the same speed as the cyclist?","correct":false,"letter":"D","gt":"B","steps":1,"tools":[],"clip_anim":"clips/dsi_videos_real_ego4d_clip_060_90fb8efe_dd2120.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_synthetic_synth-362_403.json","qid":"vlm4d_synthetic_synth-362_403","bench":"vlm4d","split":"all","source":"synthetic","kind":"kinematics","family":"motion","question":"Which direction is the drone flying?","correct":false,"letter":"B","gt":"A","steps":2,"tools":["kinematics"],"clip_anim":"clips/dsi_videos_synthetic_synth_362_4b54a519_1fa527.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_davis-scooter-black_624.json","qid":"vlm4d_real_davis-scooter-black_624","bench":"vlm4d","split":"all","source":"davis","kind":"kinematics","family":"motion","question":"Is the scooter coming closer or moving further away?","correct":true,"letter":"D","gt":"D","steps":2,"tools":["kinematics"],"clip_anim":"clips/dsi_videos_real_davis_scooter-black_b7f0d4cc_0c2aa3.webp","anim_frames":43,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_ego4d-clip-131_1154.json","qid":"vlm4d_real_ego4d-clip-131_1154","bench":"vlm4d","split":"all","source":"ego4d","kind":"locate_events","family":"events","question":"Is the person initially catching or shooting the ball?","correct":true,"letter":"D","gt":"D","steps":32,"tools":["locate_event","locate_event","locate_event","ground","select","ground","select","ground","select"],"clip_anim":"clips/dsi_videos_real_ego4d_clip_131_4e3cab05_200187.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_ego4d-clip-098_1111.json","qid":"vlm4d_real_ego4d-clip-098_1111","bench":"vlm4d","split":"all","source":"ego4d","kind":"order_events","family":"events","question":"What is the sequence in which the hands hold the bolt","correct":false,"letter":"A","gt":"B","steps":32,"tools":["inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect"],"clip_anim":"clips/dsi_videos_real_ego4d_clip_098_6601a6e3_fbac6b.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_davis-car-shadow_120.json","qid":"vlm4d_real_davis-car-shadow_120","bench":"vlm4d","split":"all","source":"davis","kind":"projected_rotation","family":"motion","question":"Is the car spinning clockwise or counter-clockwise?","correct":false,"letter":"B","gt":"A","steps":3,"tools":["projected_rotation"],"clip_anim":"clips/dsi_videos_real_davis_car-shadow_2e1cbfe9_d5bc67.webp","anim_frames":40,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_youtube-vos-youtube054_872.json","qid":"vlm4d_real_youtube-vos-youtube054_872","bench":"vlm4d","split":"all","source":"youtube-vos","kind":"projected_rotation","family":"motion","question":"What direction are the cars rotating?","correct":false,"letter":"D","gt":"A","steps":4,"tools":["projected_rotation","inspect"],"clip_anim":"clips/dsi_videos_real_youtube-vos_youtube054_348da56e_8e10ee.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_ego4d-clip-015_960.json","qid":"vlm4d_real_ego4d-clip-015_960","bench":"vlm4d","split":"all","source":"ego4d","kind":"projected_rotation","family":"motion","question":"After placing down the first log the worker rotated it. In what direction did he rotate it by and by how many degrees?","correct":false,"letter":"A","gt":"B","steps":5,"tools":["inspect","projected_rotation","inspect"],"clip_anim":"clips/dsi_videos_real_ego4d_clip_015_0538623c_b7277d.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_davis-skydive_658.json","qid":"vlm4d_real_davis-skydive_658","bench":"vlm4d","split":"all","source":"davis","kind":"projected_rotation","family":"motion","question":"Are the people who are flying spinning clockwise or counter-clockwise?","correct":true,"letter":"B","gt":"B","steps":4,"tools":["inspect","observe"],"clip_anim":"clips/dsi_videos_real_davis_skydive_cd6077be_9654b7.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_davis-bike-trial_29.json","qid":"vlm4d_real_davis-bike-trial_29","bench":"vlm4d","split":"all","source":"davis","kind":"projected_rotation","family":"motion","question":"Is the person pedalling the bicyclec pedals clockwise or counter-clockwise?","correct":false,"letter":"C","gt":"B","steps":9,"tools":["projected_rotation","track_quality","ground"],"clip_anim":"clips/dsi_videos_real_davis_bike-trial_b0f7956a_ac2887.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_ego4d-clip-109_1127.json","qid":"vlm4d_real_ego4d-clip-109_1127","bench":"vlm4d","split":"all","source":"ego4d","kind":"projected_rotation","family":"motion","question":"Which rotational directions are the person's arms moving?","correct":false,"letter":"D","gt":"B","steps":6,"tools":["projected_rotation","inspect"],"clip_anim":"clips/dsi_videos_real_ego4d_clip_109_d55d088a_52180c.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_davis-turtle_767.json","qid":"vlm4d_real_davis-turtle_767","bench":"vlm4d","split":"all","source":"davis","kind":"projected_rotation","family":"motion","question":"Is the sea turtle spinning clockwise or counter-clockwise?","correct":true,"letter":"D","gt":"D","steps":7,"tools":["projected_rotation","inspect","inspect"],"clip_anim":"clips/dsi_videos_real_davis_turtle_593512e4_e0f1bf.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_ego4d-clip-132_1157.json","qid":"vlm4d_real_ego4d-clip-132_1157","bench":"vlm4d","split":"all","source":"ego4d","kind":"range","family":"spatial","question":"Does the person move farther away from the basket towards the end of the video?","correct":true,"letter":"B","gt":"B","steps":5,"tools":["distance","ground","select","distance"],"clip_anim":"clips/dsi_videos_real_ego4d_clip_132_f911c037_c0ad1f.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_ego4d-clip-019_968.json","qid":"vlm4d_real_ego4d-clip-019_968","bench":"vlm4d","split":"all","source":"ego4d","kind":"range","family":"spatial","question":"Does the phone move closer to the person throughout the video?","correct":true,"letter":"B","gt":"B","steps":2,"tools":["distance"],"clip_anim":"clips/dsi_videos_real_ego4d_clip_019_ff642972_1fb50d.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_davis-car-shadow_118.json","qid":"vlm4d_real_davis-car-shadow_118","bench":"vlm4d","split":"all","source":"davis","kind":"range","family":"spatial","question":"Is the car moving closer or further away?","correct":true,"letter":"D","gt":"D","steps":2,"tools":["distance"],"clip_anim":"clips/dsi_videos_real_davis_car-shadow_2e1cbfe9_d5bc67.webp","anim_frames":40,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_davis-dog-competition_217.json","qid":"vlm4d_real_davis-dog-competition_217","bench":"vlm4d","split":"all","source":"davis","kind":"range","family":"spatial","question":"Is the dog coming closer or moving further away?","correct":true,"letter":"C","gt":"C","steps":2,"tools":["distance"],"clip_anim":"clips/dsi_videos_real_davis_dog-competition_97fd27d3_b42a70.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_davis-motorbike_507.json","qid":"vlm4d_real_davis-motorbike_507","bench":"vlm4d","split":"all","source":"davis","kind":"relative_position","family":"spatial","question":"What direction are the flower pots moving towards?","correct":true,"letter":"D","gt":"D","steps":1,"tools":[],"clip_anim":"clips/dsi_videos_real_davis_motorbike_4c8e12db_2f7ca0.webp","anim_frames":43,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_ego4d-clip-157_1194.json","qid":"vlm4d_real_ego4d-clip-157_1194","bench":"vlm4d","split":"all","source":"ego4d","kind":"relative_position","family":"spatial","question":"In what direction did the baker move the tray with the dough balls?","correct":false,"letter":"B","gt":"A","steps":5,"tools":["relative_position","inspect"],"clip_anim":"clips/dsi_videos_real_ego4d_clip_157_f36bcb00_03e66c.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_ego4d-clip-178_1227.json","qid":"vlm4d_real_ego4d-clip-178_1227","bench":"vlm4d","split":"all","source":"ego4d","kind":"relative_position","family":"spatial","question":"Where is the sink with respect to the person when they are looking at the stove?","correct":true,"letter":"D","gt":"D","steps":2,"tools":["relative_position"],"clip_anim":"clips/dsi_videos_real_ego4d_clip_178_7b03f2cd_9dbd68.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_ego4d-clip-065_1060.json","qid":"vlm4d_real_ego4d-clip-065_1060","bench":"vlm4d","split":"all","source":"ego4d","kind":"relative_position","family":"spatial","question":"On which side of the car does the cyclist go past?","correct":false,"letter":"A","gt":"D","steps":32,"tools":["inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect","inspect"],"clip_anim":"clips/dsi_videos_real_ego4d_clip_065_0fab738d_094069.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_davis-kayak-race_384.json","qid":"vlm4d_real_davis-kayak-race_384","bench":"vlm4d","split":"all","source":"davis","kind":"relative_position","family":"spatial","question":"Which kayak is leading, the left one or the right one?","correct":false,"letter":"B","gt":"D","steps":2,"tools":["relative_position"],"clip_anim":"clips/dsi_videos_real_davis_kayak-race_b3340578_99b4e1.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_ego4d-clip-055_1034.json","qid":"vlm4d_real_ego4d-clip-055_1034","bench":"vlm4d","split":"all","source":"ego4d","kind":"relative_position","family":"spatial","question":"Which direction is the person who clapped sitting?","correct":true,"letter":"B","gt":"B","steps":2,"tools":["relative_position"],"clip_anim":"clips/dsi_videos_real_ego4d_clip_055_5d0f0d2b_666590.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_ego4d-clip-100_1116.json","qid":"vlm4d_real_ego4d-clip-100_1116","bench":"vlm4d","split":"all","source":"ego4d","kind":"relative_position","family":"spatial","question":"Does the lawnmower face the same way throughout the video?","correct":true,"letter":"B","gt":"B","steps":3,"tools":["relative_position"],"clip_anim":"clips/dsi_videos_real_ego4d_clip_100_9cce67ae_731184.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_synthetic_synth-189_211.json","qid":"vlm4d_synthetic_synth-189_211","bench":"vlm4d","split":"all","source":"synthetic","kind":"select_entities","family":"entity_sets","question":"Which direction did the dragon move?","correct":true,"letter":"C","gt":"C","steps":2,"tools":["census"],"clip_anim":"clips/dsi_videos_synthetic_synth_189_7c9bca26_1eef0a.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_davis-lions_435.json","qid":"vlm4d_real_davis-lions_435","bench":"vlm4d","split":"all","source":"davis","kind":"select_entities","family":"entity_sets","question":"What direction are the cows moving towards?","correct":true,"letter":"A","gt":"A","steps":2,"tools":["census"],"clip_anim":"clips/dsi_videos_real_davis_lions_16a381a4_ceb321.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_ego4d-clip-193_1249.json","qid":"vlm4d_real_ego4d-clip-193_1249","bench":"vlm4d","split":"all","source":"ego4d","kind":"stability","family":"motion","question":"What does the left hand do?","correct":false,"letter":"C","gt":"B","steps":5,"tools":["inspect","inspect"],"clip_anim":"clips/dsi_videos_real_ego4d_clip_193_bfd86a23_b8c641.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_synthetic_synth-104_116.json","qid":"vlm4d_synthetic_synth-104_116","bench":"vlm4d","split":"all","source":"synthetic","kind":"trajectory","family":"motion","question":"What direction is the robot moving towards?","correct":false,"letter":"D","gt":"A","steps":4,"tools":["entity_track","inspect","observe"],"clip_anim":"clips/dsi_videos_synthetic_synth_104_35659697_ed996f.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_ego4d-clip-267_1334.json","qid":"vlm4d_real_ego4d-clip-267_1334","bench":"vlm4d","split":"all","source":"ego4d","kind":"trajectory","family":"motion","question":"Which direction did the person go in to reach the fridge?","correct":false,"letter":"B","gt":"D","steps":2,"tools":["entity_track"],"clip_anim":"clips/dsi_videos_real_ego4d_clip_267_15775817_2d57f4.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_davis-pigs_567.json","qid":"vlm4d_real_davis-pigs_567","bench":"vlm4d","split":"all","source":"davis","kind":"trajectory","family":"motion","question":"Which way is the mother pig moving towards?","correct":false,"letter":"A","gt":"C","steps":4,"tools":["entity_track","kinematics"],"clip_anim":"clips/dsi_videos_real_davis_pigs_8849a0f3_2bd5a6.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_davis-boxing-fisheye_65.json","qid":"vlm4d_real_davis-boxing-fisheye_65","bench":"vlm4d","split":"all","source":"davis","kind":"trajectory","family":"motion","question":"Is the boxer with the red helmet moving forwards or backwards from their own perspective?","correct":false,"letter":"D","gt":"B","steps":4,"tools":["entity_track","inspect","observe"],"clip_anim":"clips/dsi_videos_real_davis_boxing-fisheye_3beb6c5f_eb4c50.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_ego4d-clip-031_986.json","qid":"vlm4d_real_ego4d-clip-031_986","bench":"vlm4d","split":"all","source":"ego4d","kind":"trajectory","family":"motion","question":"In which direction does the cook move the scoops of flour?","correct":true,"letter":"A","gt":"A","steps":2,"tools":["entity_track"],"clip_anim":"clips/dsi_videos_real_ego4d_clip_031_71e51c7a_f6fdca.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_synthetic_synth-321_357.json","qid":"vlm4d_synthetic_synth-321_357","bench":"vlm4d","split":"all","source":"synthetic","kind":"trajectory","family":"motion","question":"What direction is the robotic dinosaur moving towards?","correct":true,"letter":"D","gt":"D","steps":2,"tools":["entity_track"],"clip_anim":"clips/dsi_videos_synthetic_synth_321_227ac090_379338.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_synthetic_synth-128_143.json","qid":"vlm4d_synthetic_synth-128_143","bench":"vlm4d","split":"all","source":"synthetic","kind":"trajectory","family":"motion","question":"What direction is the robot moving towards?","correct":false,"letter":"B","gt":"D","steps":2,"tools":["entity_track"],"clip_anim":"clips/dsi_videos_synthetic_synth_128_e78a832d_617bad.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_davis-kayak-race_385.json","qid":"vlm4d_real_davis-kayak-race_385","bench":"vlm4d","split":"all","source":"davis","kind":"viewpoint","family":"spatial","question":"The video is taken from which side of the kayak racer in red?","correct":true,"letter":"D","gt":"D","steps":2,"tools":["orientation"],"clip_anim":"clips/dsi_videos_real_davis_kayak-race_b3340578_99b4e1.webp","anim_frames":60,"anim_fps_known":true},{"file":"vlm4d_all_vlm4d_real_ego4d-clip-143_1175.json","qid":"vlm4d_real_ego4d-clip-143_1175","bench":"vlm4d","split":"all","source":"ego4d","kind":"visual_state","family":"visual","question":"In the video, how many knives did the person pick up and place to the right?","correct":true,"letter":"B","gt":"B","steps":6,"tools":["inspect","observe"],"clip_anim":"clips/dsi_videos_real_ego4d_clip_143_261b22a0_b57b0c.webp","anim_frames":60,"anim_fps_known":true}]};
+
+const BENCH = {vlm4d: "VLM4D", dsi: "DSI-Bench"};
+const SPLIT = {std: "standard", hflip: "mirrored", reverse: "reversed", reverse_hflip: "reversed + mirrored", all: ""};
+const FIELD = {trajectory: "frame", relative_position: "frame", count_entities: "count", select_entities: "count",
+               count_events: "count", order_events: "events", locate_events: "events"};
+const OUTPUT = {
+  entity_track: ["Per time span: displacement right / up / forward in the chosen frame (scene, camera, image, or the reference's own facing at the anchor), * above noise; net displacement; an 'in time order' line. Non-image tracks get an automatic track_quality check.",
+                 "net direction, e.g. left+forward; status partial or conflicting"],
+  camera_motion: ["Per span: pan, tilt and roll change (deg) and translation right / up / forward (scene scales), * above noise; peak pan and tilt; net direction; an 'in time order' line.",
+                  "static · pan · tilt · roll · dolly · truck · pedestal · orbit · complex"],
+  orbit: ["Signed angle (clockwise viewed from above is positive) and angular path length of the entity around a named reference, per jointly visible segment.",
+          "degrees, not a category"],
+  orientation: ["Per keyframe (Orient-Anything-V2): which way the entity faces as the camera sees it, its unwrapped turn since the first frame, and which of its sides the camera is on.",
+                "camera side: front · right · back · left (octant and boundary margin)"],
+  projected_rotation: ["Unwrapped image-plane rotation of persistent material points inside the mask, signed (clockwise positive). Unresolved for symmetric silhouettes or too few persistent points.",
+                       "signed degrees"],
+  kinematics: ["Path speed and net velocity over actual timestamps, speed and acceleration variance, observed duration and coverage, sampled speed rows; relative (scene scales/s) or m/s with scale provenance.",
+               "numbers, not a category"],
+  motion_profile: ["Per span: speed through the scene (camera motion removed) and share of time above the 'moving' threshold; number of motion runs.",
+                   "none · once · continuous · intermittent"],
+  camera_profile: ["Per span: translation speed, turning speed and motion energy against the 'moving' threshold; energy by thirds; shake as rotation jitter (deg rms).",
+                   "rhythm and shake labels: stable · slight · shaky · severe"],
+  distance: ["Per span: distance from / to (scene scales, metres when a metric source exists), relative change, reading closer / farther / still. With at_s: one value at that moment.",
+             "constant · closer · farther · closer_then_farther · farther_then_closer · fluctuating"],
+  relative_position: ["Signed offset a minus b at up to 8 sampled frames (+right, +down, +forward) in an explicit frame: scene, world0, camera, image, body_initial or body_current.",
+                      "signed vectors in scene scales or image fractions"],
+  elevation: ["Per span: the camera's angle above (+) or below (−) the horizon as seen from the entity; median and range.",
+              "high · eye · low · changing"],
+  region_geometry: ["Per sampled frame: projected containment, distance to the region's boundary and the boundary tangent, in the image. Overlap in the picture is not physical contact.",
+                    "projected relations only"],
+  region_relation: ["Per span: distance from the entity to the nearest visible 3D surface point of a landmark region (road, shore, room).",
+                    "constant · closer · farther · reversal"],
+  census: ["Every identity SAM3 detected for a category: SAM IDs, visibility intervals on the generator-frame axis, brief tracks, and fragments that may be the same object. No depth needed.",
+           "an instance list, local to the grounding revision"],
+  group_geometry: ["Per sampled frame: visible members, centroid, RMS dispersion, mean pairwise separation and velocity alignment.",
+                   "numbers; a still centroid does not mean a still group"],
+  view_state: ["All visibility intervals, and per sampled frame the image centre, area fraction and whether the entity was detected. No depth needed.",
+               "image fractions; non-detection is not absence"],
+  camera_zoom: ["Per span: focal length relative to the start next to the camera's forward movement, so zoom and dolly can be told apart.",
+                "none · in · out · mixed"],
+  scene_revisit: ["Share of the first view's 3D points seen again, at consistent depth, from the last camera; total turn and movement.",
+                  "same · slight · different"],
+  evaluate_predicate: ["For every candidate identity: a geometric predicate (left, right, up, down, forward, backward, moving, stationary) as true / false / unknown, with net displacement, excursion and the floor used.",
+                       "recorded as observations that count_entities can combine"],
+  count_entities: ["A count with an explicit aggregation (unique, at_time, max_simultaneous), the confirmed and unresolved IDs, and every candidate; qualifying predicates combine with AND.",
+                   "N detected identities; unknown is not false"],
+  encounters: ["Actor-target encounter proposals from visibility, optionally checked against longitudinal crossing geometry. Proposals only: each needs inspection before it is recorded.",
+               "proposals with frame intervals"],
+  locate_event: ["Onset proposals for geometric transitions (enters or leaves frame, starts or stops moving, pan, tilt) with onset brackets, filed as occurrences.",
+                 "onset times or frames, or unresolved"],
+  record_event: ["One occurrence the agent localized from cited inspections: predicate, participants, start and end, complete or not, with onset brackets from the inspected samples.",
+                 "an occurrence ID"],
+  event_reduce: ["Count, repetitions, order, duration or unique participants over localized occurrences; pairs whose onset brackets overlap are reported as ambiguous order.",
+                 "a number or an ordered list"],
+  observe: ["Files the agent's own visual predicate (true / false / unknown) about an entity, citing inspection IDs; stored as a model observation, not geometry.",
+            "a visual predicate with provenance"],
+};
+const COMMON = {
+  ground: "Re-segment an entity with another phrase or prompt frame.",
+  select: "Choose which SAM3 instances are the intended entity.",
+  inspect: "Render up to 8 chosen frames with masks, boxes or a crop; the source of the answer packet's images.",
+  observe: "Record a visual predicate from cited inspections (once one exists).",
+  merge_identity: "Join fragments of one physical identity after inspection.",
+  track_quality: "Compare a fixed material-point cohort with the visible-surface centre.",
+  add_entity: "Add a participant with a short segmentation phrase and a role.",
+  add_requirement: "Add a complementary recipe on named entities; earlier evidence stays.",
+  event_window: "Set the question window from localized event occurrences.",
+  done_measuring: "Stop and build the answer packet.",
+};
+const SLOT_TEXT = {entity: "an entity phrase", entity_or_camera: "an entity phrase or 'camera'", category: "a category noun", choice: "one choice"};
+const CODE = [
+  {g: "Controller", items: [
+    ["composition.py", 374, "The compositional loop: options at decomposition, frame, count and event fields, the recipe prompt before each measuring call, add_requirement and add_entity."],
+    ["answering.py", 154, "Free-form option assessment, three submission attempts, answer-only recovery, one conditional repair."],
+    ["final_context.py", 247, "Builds the fresh answer packet and renders targeted images from cached SAM3 masks."],
+    ["orchestrator.py", 408, "Shared plumbing (one validated JSON action per turn) and the legacy three-phase loop."],
+    ["contracts.py", 211, "Action schemas, validation, and the final-answer parser."],
+    ["context.py", 90, "The conversation under a token budget; old images, tables and rejections are shortened first."]]},
+  {g: "Taxonomy and prompts", items: [
+    ["kinds.py", 311, "6 families and 21 recipes with their slots and tools; the legacy 7 families and 23 kinds stay for comparison."],
+    ["program.py", 339, "Typed state: Requirement, FrameSpec, InstanceSet, EventOccurrence, EvidenceRecord."],
+    ["prompts/", null, "system, choose_family, choose_kind, name_entity, compose, assess_answer, and a playbook per recipe."]]},
+  {g: "Measurement", items: [
+    ["tools.py", 1272, "The per-question workspace and the original tools; one registry for all of them."],
+    ["capabilities.py", 843, "census, count_entities, inspect, observe, relative_position, kinematics, orbit, group geometry, events."],
+    ["spatial_tools.py", 177, "track_quality, projected_rotation, region_geometry, encounters."],
+    ["measure.py", 1337, "Typed measurements from a scene and its entity tracks."],
+    ["scene.py", 676, "The per-clip scene: lifted tracks, Savitzky-Golay smoothing, noise floors."],
+    ["evidence.py", 388, "The evidence registry and the compact reports the answer packet shows."],
+    ["sampling.py · orientation.py · render.py", 345, "The mask boundary rule, Orient-Anything-V2 facing, and time-ordered tables."]]},
+  {g: "Data, models, backbones", items: [
+    ["clips.py", 241, "Frames on disk, the time axis, keyframes and answer frames for DSI, Dyn-Bench and VLM4D."],
+    ["models.py", 203, "Qwen3-VL-8B, SAM3 (cached per phrase) and Orient-Anything-V2, each loaded on first use."],
+    ["backbones/", 528, "point4d.py (up to 400 frames), d4rt.py (32 frames), reseed.py, and the per-clip scene cache."]]},
+  {g: "Runs, reports, research", items: [
+    ["run.py", 348, "--stack legacy|compositional, --bench dynbench|dsi|vlm4d, --answer-policy, --answer-views."],
+    ["report.py · vlm4d_report.py", 300, "Accuracy by kind, source and task with clip-bootstrap intervals; VLM4D next to the paper's models."],
+    ["research/", null, "snapshot (frozen sources), protocol (answer-blind selection, paired comparison), subset_eval, assessment_audit, counterexamples, FINDINGS.md."],
+    ["test_*.py", null, "GPU-free: composition, workflow, VLM4D, metric speed, accuracy regressions, the legacy agent."]]},
+];
+
+// ---------------------------------------------------------------- results
+const RES = [
+  {lab: "VLM4D", sub: "300 questions", now: 45.3, prev: 50.3, ctrl: null},
+  {lab: "DSI standard", sub: "63 questions", now: 66.7, prev: 63.5, ctrl: 52.4},
+  {lab: "DSI mirrored", sub: "63", now: 65.1, prev: 65.1, ctrl: 54.0},
+  {lab: "DSI reversed", sub: "63", now: 38.1, prev: 47.6, ctrl: 27.0},
+  {lab: "DSI reversed + mirrored", sub: "63", now: 28.6, prev: 47.6, ctrl: 22.2},
+  {lab: "DSI all four", sub: "252 records", now: 49.6, prev: 56.0, ctrl: 38.9, sum: true},
+];
+function esc(s) { return String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c])); }
+(function results() {
+  const box = document.getElementById("dots");
+  const ticks = [0, 25, 50, 75, 100];
+  let h = `<div class="axis" aria-hidden="true"><span></span><div class="ticks">${ticks.map(t => `<span style="left:${t}%">${t}%</span>`).join("")}</div><span></span></div>`;
+  RES.forEach(r => {
+    const title = `${r.lab}: this run ${r.now}%, previous agent ${r.prev}%` + (r.ctrl != null ? `, visual-only control ${r.ctrl}%` : "");
+    h += `<div class="drow${r.sum ? " sum" : ""}" role="img" aria-label="${esc(title)}"><div class="lab">${esc(r.lab)}<small>${esc(r.sub)}</small></div>
+      <div class="track">${ticks.map(t => `<span class="grid" style="left:${t}%"></span>`).join("")}
+      ${r.ctrl != null ? `<span class="dot ctrl" style="left:${r.ctrl}%" title="visual-only control ${r.ctrl}%"></span>` : ""}
+      <span class="dot prev" style="left:${r.prev}%" title="previous agent ${r.prev}%"></span>
+      <span class="dot now" style="left:${r.now}%" title="this run ${r.now}%"></span></div>
+      <div class="val">${r.now.toFixed(1)}%</div></div>`;
+  });
+  box.innerHTML = h;
+  document.getElementById("facts").innerHTML = [
+    ["weighted accuracy, VLM4D", "45.0% (95% CI 39.5–50.6)"], ["weighted, DSI all four", "48.5% (40.9–56.1)"],
+    ["vs previous agent, paired", "VLM4D −5.0 pp (−12.4 to +2.3), DSI −6.3 pp (−17.7 to +5.5)"],
+    ["vs visual-only control", "DSI +10.7 pp (+1.6 to +19.8)"], ["mean measuring actions", "VLM4D 5.0, DSI 5.5"],
+    ["GPU time", "about 7.6 h DSI, 7.3 h VLM4D on one A100 each"]]
+    .map(([k, v]) => `<span>${k}: <b>${v}</b></span>`).join("");
+})();
+const FINDINGS = [
+  {t: "Repair never ran.", d: "Zero repair rounds in 552 questions, although 41% of DSI and 23% of VLM4D records had at least one measurement the host marked unavailable. Only 10 DSI and 20 VLM4D records hit the 32-action limit, so the budget does not explain it."},
+  {t: "Most final answers saw no image.", d: "The answer packet had no images for 136 of 252 DSI and 187 of 300 VLM4D records. Targeted views add images only from the agent's own inspections, so when geometry fails there is no visual fallback."},
+  {t: "Missing evidence was read as proof.", d: "A failed segmentation was taken as absence, an unresolved orientation as 'not moving', and an unavailable own-frame result as a fully supported direction.", q: ["vlm4d_synthetic_synth-380_423", "vlm4d_synthetic_synth-162_180", "vlm4d_synthetic_synth-107_119"]},
+  {t: "The largest VLM4D group regressed.", d: "Subject-direction questions (161 of 300) dropped from 87 to 70 correct against legacy AgentV5 on the same questions; camera-path questions from 11 of 15 to 4 of 15. Counting and some relation questions improved."},
+  {t: "Reversal is the DSI weakness.", d: "Standard and mirrored clips match or beat AgentV4; reversed and reversed + mirrored fall 9.5 and 19.0 points below it (the latter's paired interval −34.9 to −1.6, an uncorrected subgroup result). Chronology, frames and orientation grounding are the places to look."},
+];
+(function findings() {
+  document.getElementById("findings").innerHTML = FINDINGS.map((f, i) => `<li><div><span><b>${f.t}</b> ${f.d}</span>
+    ${f.q ? `<div class="chips">${f.q.map(q => { const e = EX.examples.find(x => x.qid === q);
+      return e ? `<button class="btn sm" type="button" data-open="${esc(e.file)}">Open ${esc(q.replace("vlm4d_synthetic_", ""))}</button>` : ""; }).join("")}</div>` : ""}</div></li>`).join("");
+  document.querySelectorAll("[data-open]").forEach(b => b.addEventListener("click", () => openOne(b.dataset.open)));
+  const aug = EX.examples.filter(e => e.featured === "augmentations");
+  const order = ["std", "hflip", "reverse", "reverse_hflip"];
+  aug.sort((a, b) => order.indexOf(a.split) - order.indexOf(b.split));
+  const box = document.getElementById("augset");
+  if (!aug.length) { box.innerHTML = `<p class="note">No replayed augmentation set in this build.</p>`; return; }
+  aug.forEach(e => box.appendChild(exRow(e)));
+})();
+
+// ---------------------------------------------------------------- code map
+document.getElementById("codemap").innerHTML = CODE.map(g => `<div class="codegroup"><h3>${g.g}</h3><ul>${g.items.map(([f, n, d]) =>
+  `<li><span class="f"><code>${esc(f)}</code>${n ? `<small>${n.toLocaleString("en")} lines</small>` : ""}</span><span class="muted">${esc(d)}</span></li>`).join("")}</ul></div>`).join("");
+
+// ---------------------------------------------------------------- tree
+const fams = Object.keys(DATA.families);
+const kinds = DATA.kinds;
+const tools = [];
+kinds.forEach(k => k.tools.forEach(t => { if (!tools.includes(t)) tools.push(t); }));
+const usedBy = Object.fromEntries(tools.map(t => [t, kinds.filter(k => k.tools.includes(t))]));
+const ROW = 27, GAP = 12, TOP = 34, W = 860;
+const X = {fam: 12, famW: 168, kind: 236, kindW: 248, tool: 640, toolW: 196};
+let y = TOP;
+const kpos = {}, fpos = {};
+fams.forEach(f => {
+  const ks = kinds.filter(k => k.family === f);
+  fpos[f] = {y0: y, y1: y + ks.length * ROW - 4};
+  ks.forEach(k => { kpos[k.name] = y; y += ROW; });
+  y += GAP;
+});
+const H = y + 6;
+function mean(a) { return a.reduce((s, v) => s + v, 0) / a.length; }
+const tOrder = tools.slice().sort((a, b) => mean(usedBy[a].map(k => kpos[k.name])) - mean(usedBy[b].map(k => kpos[k.name])));
+const tStep = (H - TOP - 30) / tOrder.length;
+const tpos = Object.fromEntries(tOrder.map((t, i) => [t, TOP + 6 + i * tStep]));
+const NS = "http://www.w3.org/2000/svg";
+const svg = document.getElementById("g");
+svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+svg.setAttribute("width", W); svg.setAttribute("height", H);
+function el(tag, attrs, parent) { const e = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); (parent || svg).appendChild(e); return e; }
+function text(parent, x, yy, s, cls) { const t = el("text", {x, y: yy, class: cls || ""}, parent); t.textContent = s; return t; }
+text(svg, X.fam, 18, "TURN 1 · FAMILY (6)", "colhead");
+text(svg, X.kind, 18, "TURN 2 · RECIPE (21)", "colhead");
+text(svg, X.tool, 18, "MEASURING · RECIPE TOOLS (25)", "colhead");
+const edges = [];
+const edgeLayer = el("g", {});
+kinds.forEach(k => k.tools.forEach(t => {
+  const x1 = X.kind + X.kindW, y1 = kpos[k.name] + 11, x2 = X.tool, y2 = tpos[t] + 11;
+  edges.push({k: k.name, t, p: el("path", {d: `M${x1},${y1} C${x1 + 70},${y1} ${x2 - 70},${y2} ${x2},${y2}`, class: "edge"}, edgeLayer)});
+}));
+fams.forEach(f => {
+  const {y0, y1} = fpos[f];
+  kinds.filter(k => k.family === f).forEach(k => {
+    const ky = kpos[k.name] + 11;
+    el("path", {d: `M${X.fam + X.famW},${(y0 + y1) / 2} C${X.fam + X.famW + 30},${(y0 + y1) / 2} ${X.kind - 30},${ky} ${X.kind},${ky}`, class: "edge", "data-f": f}, edgeLayer);
+  });
+});
+const nodes = [];
+function node(cls, x, yy, w, h, key, label, draw) {
+  const g = el("g", {class: `node ${cls}`, tabindex: 0, role: "button", "aria-label": label, "data-key": key});
+  el("rect", {x, y: yy, width: w, height: h, rx: 6}, g);
+  draw(g);
+  g.addEventListener("click", () => select(key));
+  g.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); select(key); } });
+  nodes.push({key, g});
+}
+fams.forEach(f => {
+  const {y0, y1} = fpos[f];
+  const n = kinds.filter(k => k.family === f).length;
+  node("fam", X.fam, y0, X.famW, Math.max(y1 - y0, 22), "f:" + f, `family ${f}`, g => {
+    const cy = (y0 + y1) / 2;
+    text(g, X.fam + 10, cy - 2, f, "fl");
+    text(g, X.fam + 10, cy + 13, `${n} recipes`, "sub");
+  });
+});
+kinds.forEach(k => {
+  const yy = kpos[k.name];
+  node("kind", X.kind, yy, X.kindW, 22, "k:" + k.name, `recipe ${k.name}`, g => {
+    text(g, X.kind + 9, yy + 15, k.name, "lbl");
+    let i = 0;
+    if (FIELD[k.name]) el("circle", {cx: X.kind + X.kindW - 12 - (i++) * 9, cy: yy + 11, r: 3, class: "fielddot"}, g);
+    k.slots.forEach(() => el("circle", {cx: X.kind + X.kindW - 12 - (i++) * 9, cy: yy + 11, r: 3, class: "slotdot"}, g));
+  });
+});
+tOrder.forEach(t => {
+  const yy = tpos[t];
+  node("tool", X.tool, yy, X.toolW, 22, "t:" + t, `tool ${t}`, g => {
+    text(g, X.tool + 9, yy + 15, t, "tl");
+    const n = usedBy[t].length;
+    text(g, X.tool + X.toolW - 8, yy + 15, `${n} recipe${n > 1 ? "s" : ""}`, "sub").setAttribute("text-anchor", "end");
+  });
+});
+
+// The selection is a path: a family, a recipe in it, and a tool. Each click narrows or steps back.
+let sel = {f: null, k: null, t: null};
+const panel = document.getElementById("panel");
+const kindOf = name => kinds.find(k => k.name === name);
+function clearSelection() {
+  sel = {f: null, k: null, t: null};
+  nodes.forEach(({g}) => g.classList.remove("dim", "sel", "hl"));
+  edges.forEach(({p}) => p.classList.remove("on", "dim"));
+  edgeLayer.querySelectorAll("path[data-f]").forEach(p => p.classList.remove("dim"));
+  renderOverview();
+  showExamples();
+  try { localStorage.setItem("v5ctree.path", ""); } catch (e) {}
+}
+function pathHTML() {
+  const parts = [];
+  if (sel.f) parts.push(["f", `family <code>${sel.f}</code>`]);
+  if (sel.k) parts.push(["k", `recipe <code>${sel.k}</code>`]);
+  if (sel.t) parts.push(["t", `tool <code>${sel.t}</code>`]);
+  if (!parts.length) return "";
+  return `<div class="path" aria-label="Current selection">${parts.map(([lvl, txt], i) =>
+    `${i ? `<span class="sep" aria-hidden="true">›</span>` : ""}<span class="step">${txt}<button type="button" class="x" data-drop="${lvl}" aria-label="Remove this level">×</button></span>`).join("")}
+    <button type="button" class="x all" data-drop="all">clear</button></div>`;
+}
+function dropLevel(lvl) {
+  if (lvl === "all") return clearSelection();
+  if (lvl === "f") sel = {f: null, k: null, t: sel.t};
+  if (lvl === "k") sel = {f: sel.f, k: null, t: sel.t};
+  if (lvl === "t") sel = {...sel, t: null};
+  apply();
+}
+function wireLinks(root) {
+  root.querySelectorAll("[data-go]").forEach(b => b.addEventListener("click", () => select(b.dataset.go)));
+  root.querySelectorAll("[data-drop]").forEach(b => b.addEventListener("click", () => dropLevel(b.dataset.drop)));
+}
+function famCount(f, b) { return kinds.filter(k => k.family === f).reduce((s, k) => s + ((OBSERVED[b] || {})[k.name]?.questions || 0), 0); }
+function renderOverview() {
+  let h = `<span class="eyebrow">nothing selected</span><h2>The whole tree</h2>
+    <p class="muted">Click a family, then a recipe, then a tool to narrow the path; the traces below the graph follow it. The numbers are how often the latest run's agent chose each family.</p><ol class="turns">`;
+  fams.forEach(f => {
+    const ks = kinds.filter(k => k.family === f);
+    const ts = [...new Set(ks.flatMap(k => k.tools))];
+    h += `<li><span class="who a">${ks.length}</span><div><button class="chip" data-go="f:${f}">${f}</button>
+      <span class="muted">${ks.length} recipes, ${ts.length} tools · chosen VLM4D ${famCount(f, "vlm4d")}×, DSI ${famCount(f, "dsi")}×</span></div></li>`;
+  });
+  panel.innerHTML = h + `</ol>`;
+  wireLinks(panel);
+}
+function select(key) {
+  const type = key[0], name = key.slice(2);
+  if (type === "f") {
+    sel = sel.f === name && !sel.k && !sel.t ? {f: null, k: null, t: null} : {f: name, k: null, t: null};
+  } else if (type === "k") {
+    const k = kindOf(name);
+    if (sel.k === name && !sel.t) sel = {f: k.family, k: null, t: null};          // click again: back to the family
+    else sel = {f: k.family, k: name, t: sel.t && k.tools.includes(sel.t) ? sel.t : null};
+  } else if (sel.t === name) {
+    sel = {...sel, t: null};                                                    // click again: drop the tool
+  } else {
+    sel = {...sel, t: name};
+    if (sel.k && !kindOf(sel.k).tools.includes(name)) sel.k = null;
+    if (sel.f && !kinds.some(k => k.family === sel.f && k.tools.includes(name))) sel.f = null;
+  }
+  apply();
+}
+function apply() {
+  if (!sel.f && !sel.k && !sel.t) return clearSelection();
+  let K = kinds.filter(k => (!sel.f || k.family === sel.f) && (!sel.k || k.name === sel.k) && (!sel.t || k.tools.includes(sel.t)));
+  const T = new Set(sel.t ? [sel.t] : K.flatMap(k => k.tools));
+  const F = new Set(K.map(k => k.family));
+  const KS = new Set(K.map(k => k.name));
+  const chosen = new Set([sel.f && "f:" + sel.f, sel.k && "k:" + sel.k, sel.t && "t:" + sel.t].filter(Boolean));
+  nodes.forEach(({key: nk, g}) => {
+    const nt = nk[0], nn = nk.slice(2);
+    const on = (nt === "f" && F.has(nn)) || (nt === "k" && KS.has(nn)) || (nt === "t" && T.has(nn));
+    g.classList.toggle("dim", !on); g.classList.toggle("sel", chosen.has(nk)); g.classList.toggle("hl", on && !chosen.has(nk));
+  });
+  edges.forEach(({k, t, p}) => { const on = KS.has(k) && T.has(t); p.classList.toggle("on", on); p.classList.toggle("dim", !on); });
+  edgeLayer.querySelectorAll("path[data-f]").forEach(p => p.classList.toggle("dim", !F.has(p.dataset.f)));
+  if (sel.t) render("t", sel.t); else if (sel.k) render("k", sel.k); else render("f", sel.f);
+  showExamples();
+  try { localStorage.setItem("v5ctree.path", JSON.stringify(sel)); } catch (e) {}
+}
+function chipsFor(list, cls) { return `<div class="chips">${list.map(t => `<button class="chip ${cls}" data-go="t:${t}">${t}</button>`).join("")}</div>`; }
+function outBlock(t) { const o = OUTPUT[t]; return `<div class="out"><b class="mono">${t}</b><span>${o[0]}</span><span class="labels">reads as: ${o[1]}</span></div>`; }
+function obsLine(name) {
+  return ["vlm4d", "dsi"].map(b => {
+    const o = (OBSERVED[b] || {})[name];
+    if (!o) return `<span>${BENCH[b]}: not chosen.</span>`;
+    const calls = Object.entries(o.tools).sort((a, c) => c[1] - a[1]).slice(0, 6).map(([t, n]) => `${t} ×${n}`).join(", ");
+    return `<span>${BENCH[b]}: chosen ${o.questions}×, ${o.correct} correct (${Math.round(100 * o.correct / o.questions)}%)${calls ? `; calls ${calls}` : ""}.</span>`;
+  }).join("");
+}
+function render(type, name) {
+  let h = "";
+  if (type === "k") {
+    const k = kinds.find(k => k.name === name);
+    const nk = kinds.filter(x => x.family === k.family).length;
+    const guide = k.playbook.split(/\n\s*\n/).slice(1).join(" ").trim();
+    h += `<span class="eyebrow">recipe · family ${k.family}</span><h2>${k.name}</h2><p class="muted">${k.description}</p>`;
+    if (guide) h += `<div class="playbook"><b>Playbook:</b> ${esc(guide)}</div>`;
+    h += `<ol class="turns">`;
+    h += `<li><span class="who a">turn</span><div><b>Choose a family</b>: 1 of 6 → <code>${k.family}</code></div></li>`;
+    h += `<li><span class="who a">turn</span><div><b>Choose a recipe</b>: 1 of ${nk} → <code>${k.name}</code></div></li>`;
+    if (!k.slots.length) h += `<li><span class="who h">host</span><div><b>No participant to name</b>: ${["stability", "zoom", "revisit"].includes(k.name) ? "the camera is always <code>cam</code>" : "events and actors are declared later"}</div></li>`;
+    k.slots.forEach(s => {
+      h += `<li><span class="who a">turn</span><div><b>Slot <code>${s.name}</code></b> (${SLOT_TEXT[s.type]}): ${esc(s.ask)}`;
+      if (s.choices.length) h += `<div class="chips">${s.choices.map(c => `<span class="chip c">${c}</span>`).join("")}</div>`;
+      h += `</div></li>`;
+    });
+    if (FIELD[k.name] === "frame") h += `<li><span class="who a">turn</span><div><b>Frame of reference</b>: scene, world0, camera, image, body_initial or body_current, with a reference entity and an anchor time. The host rejects anything but <code>body_initial</code> when the question says "relative to its initial orientation".</div></li>`;
+    if (FIELD[k.name] === "count") h += `<li><span class="who a">2 turns</span><div><b>Counting unit and predicate</b>: distinct entities, event occurrences or repetitions; unique, at a time, or most at once; then the exact qualifier, negation and part roles kept.</div></li>`;
+    if (FIELD[k.name] === "events") h += `<li><span class="who a">turns</span><div><b>Declare events</b>: how many (1–16), then one turn per event, including events named only in the options.</div></li>`;
+    h += `<li><span class="who h">host</span><div><b>Offers ${k.tools.length} recipe tool${k.tools.length > 1 ? "s" : ""}</b>, the shared actions and the playbook${chipsFor(k.tools, "t")}</div></li>`;
+    h += `<li><span class="who a">turns</span><div><b>One action per turn</b>, up to 32 in all; may inspect, re-ground, add participants or a complementary recipe</div></li>`;
+    h += `<li><span class="who h">host</span><div><b>Answer packet</b>: a fresh conversation with the current evidence and at most 8 targeted images</div></li>`;
+    h += `<li><span class="who a">turn</span><div><b>Assess every option, then answer</b>; may request one repair of ≤4 calls</div></li></ol>`;
+    h += `<h3>What the recipe tools return</h3>` + k.tools.map(outBlock).join("");
+    h += `<p class="obs">${obsLine(k.name)}</p>`;
+  } else if (type === "f") {
+    const ks = kinds.filter(k => k.family === name);
+    const ts = [...new Set(ks.flatMap(k => k.tools))];
+    h += `<span class="eyebrow">family · 1 of 6</span><h2>${name}</h2><p class="muted">${DATA.families[name]}</p>`;
+    h += `<p><b>${ks.length} recipes</b> offered in turn 2, reaching <b>${ts.length} tools</b>. Chosen VLM4D ${famCount(name, "vlm4d")}×, DSI ${famCount(name, "dsi")}× in the latest run.</p>`;
+    h += `<ol class="turns">` + ks.map(k => `<li><span class="who a">${k.slots.length} slot${k.slots.length === 1 ? "" : "s"}</span><div><button class="chip" data-go="k:${k.name}">${k.name}</button> <span class="muted">${k.description}</span>${chipsFor(k.tools, "t")}</div></li>`).join("") + `</ol>`;
+  } else {
+    const ks = usedBy[name];
+    const fs = [...new Set(ks.map(k => k.family))];
+    h += `<span class="eyebrow">measurement tool · host</span><h2 class="mono">${name}</h2><p class="muted">${esc(DATA.tool_specs[name]?.description || "")}</p>`;
+    h += outBlock(name);
+    const args = Object.keys(DATA.tool_specs[name]?.arguments || {});
+    if (args.length) h += `<p class="note">Arguments: ${args.map(a => `<code>${a}</code>`).join(" ")}</p>`;
+    h += `<p>Offered first by <b>${ks.length} recipe${ks.length > 1 ? "s" : ""}</b> in <b>${fs.length} famil${fs.length > 1 ? "ies" : "y"}</b>. Each gets the same kind of report; only the arguments differ.</p>`;
+    h += `<div class="chips">${ks.map(k => `<button class="chip" data-go="k:${k.name}">${k.name}</button>`).join("")}</div>`;
+    const calls = ["vlm4d", "dsi"].map(b => [b, Object.values(OBSERVED[b] || {}).reduce((s, o) => s + (o.tools[name] || 0), 0)]);
+    h += `<p class="obs"><span>Called in the latest run: ${calls.map(([b, n]) => `${BENCH[b]} ${n}×`).join(", ")}.</span></p>`;
+  }
+  panel.innerHTML = pathHTML() + h;
+  wireLinks(panel);
+}
+// ---------------------------------------------------------------- example traces
+let bench = "all";
+try { const b = localStorage.getItem("v5ctree.bench"); if (b && ["all", "vlm4d", "dsi"].includes(b)) bench = b; } catch (e) {}
+const SHOW = 5;
+function pool() {
+  return EX.examples.filter(e => (bench === "all" || e.bench === bench) && (!sel.f || e.family === sel.f) &&
+                                 (!sel.k || e.kind === sel.k) && (!sel.t || e.tools.includes(sel.t)));
+}
+function pick(list, n) { const a = list.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a.slice(0, n); }
+function showExamples() {
+  const p = pool();
+  const parts = [sel.k ? `recipe <code>${sel.k}</code>` : sel.f ? `family <code>${sel.f}</code>` : "",
+                 sel.t ? `calling <code>${sel.t}</code>` : ""].filter(Boolean);
+  document.getElementById("exh").innerHTML = `Example traces: ${parts.length ? parts.join(", ") : "all recipes"}`;
+  document.getElementById("expath").innerHTML = pathHTML();
+  wireLinks(document.getElementById("expath"));
+  const n = EX.examples.length, where = bench === "all" ? "both benchmarks" : BENCH[bench];
+  document.getElementById("exsub").textContent = p.length
+    ? `${p.length > SHOW ? `${SHOW} picked at random from` : "All"} ${p.length} of the ${n} replayed questions that match (${where}). Expand one to see every turn the model saw.`
+    : `No replayed question matches this selection on ${bench === "all" ? "either benchmark" : BENCH[bench]}. Remove a level of the path or switch benchmark.`;
+  document.getElementById("reshuffle").hidden = p.length <= SHOW;
+  const list = document.getElementById("exlist");
+  list.innerHTML = "";
+  pick(p, SHOW).forEach(e => list.appendChild(exRow(e)));
+}
+function openOne(file) {
+  const e = EX.examples.find(x => x.file === file);
+  if (!e) return;
+  const list = document.getElementById("exlist");
+  list.innerHTML = "";
+  document.getElementById("exh").innerHTML = `Example trace: <code>${esc(e.qid)}</code>`;
+  document.getElementById("exsub").textContent = "Opened from the results section. Pick a benchmark or a tree node to return to random examples.";
+  document.getElementById("expath").innerHTML = "";
+  const row = exRow(e);
+  list.appendChild(row);
+  row.open = true;
+  document.getElementById("examples").scrollIntoView({behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"});
+}
+document.querySelectorAll(".seg button").forEach(b => b.addEventListener("click", () => {
+  bench = b.dataset.bench;
+  document.querySelectorAll(".seg button").forEach(x => x.setAttribute("aria-pressed", String(x === b)));
+  try { localStorage.setItem("v5ctree.bench", bench); } catch (e) {}
+  showExamples();
+}));
+document.querySelectorAll(".seg button").forEach(x => x.setAttribute("aria-pressed", String(x.dataset.bench === bench)));
+function exRow(e) {
+  const d = document.createElement("details");
+  d.className = "ex";
+  d.innerHTML = `<summary><span class="mark ${e.correct ? "ok" : "no"}" aria-label="${e.correct ? "correct" : "wrong"}">${e.correct ? "✓" : "✗"}</span>
+    <span class="q"><span class="bench">${e.bench === "dsi" ? "DSI" : "VLM4D"}${e.bench === "dsi" ? " · " + esc(SPLIT[e.split]) : ""}</span>${esc(e.question)}</span>
+    <span class="meta">${esc(e.kind)} · ${e.steps} action${e.steps === 1 ? "" : "s"} · answered ${esc(e.letter ?? "none")}, correct ${esc(e.gt)}</span></summary>
+    <div class="trace"><p class="note">Loading the trace…</p></div>`;
+  d.addEventListener("toggle", () => { if (d.open && !d.dataset.loaded) load(d, e); });
+  return d;
+}
+async function load(d, e) {
+  d.dataset.loaded = "1";
+  const box = d.querySelector(".trace");
+  try {
+    const r = await fetch("examples/" + e.file);
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    box.innerHTML = traceHTML(await r.json(), e);
+  } catch (err) {
+    d.dataset.loaded = "";
+    box.innerHTML = `<p class="note">The trace file did not load (${esc(err.message)}). Close and reopen the row to try again.</p>`;
+  }
+}
+const PHASE = {family: "turn 1 · family", kind: "turn 2 · recipe", frame: "frame of reference", count_unit: "counting unit",
+               predicate: "predicate", event_count: "number of events", declare_event: "declare event", measure: "measuring",
+               answer: "assess + answer", answer_recovery: "answer recovery"};
+function hostBlock(m, seen) {
+  const imgs = m.images.length ? `<div class="imgs">${m.images.map(im => `<figure><img src="${im.src}" alt="${esc(im.label || "image shown to the agent")}" loading="lazy">${im.label ? `<figcaption>${esc(im.label)}</figcaption>` : ""}</figure>`).join("")}</div>` : "";
+  let t = m.text || "";
+  if (m.role === "system") return `<details class="sys"><summary>System prompt (${t.length.toLocaleString("en")} characters)</summary><pre class="msg host">${esc(t)}</pre></details>`;
+  if (t.startsWith("Active requirement:")) {
+    const again = seen.has(t);
+    seen.add(t);
+    return `${imgs}<details class="sys"><summary>Recipe prompt${again ? ", unchanged from the previous call" : ", re-sent before every measuring call"} (${t.length.toLocaleString("en")} characters)</summary><pre class="msg host">${esc(t)}</pre></details>`;
+  }
+  if (t.startsWith("[{") || t.startsWith("{")) { try { t = JSON.stringify(JSON.parse(t), null, 1); } catch (err) {} }
+  return `${imgs}${t ? `<pre class="msg host">${esc(t)}</pre>` : ""}`;
+}
+function fmtReq(r) {
+  const f = r.frame && r.frame.basis ? ` · frame ${r.frame.basis}${r.frame.reference ? " ref " + r.frame.reference : ""}${r.frame.anchor_s != null ? " @" + r.frame.anchor_s + " s" : ""}` : "";
+  const c = r.count_unit ? ` · counts ${r.count_unit}, ${r.reduction}` : "";
+  const p = r.predicate ? ` · predicate “${esc(r.predicate)}”` : "";
+  const ev = r.events && r.events.length ? ` · events ${r.events.join(", ")}` : "";
+  return `<li><code>${r.id}</code> ${r.kind} on ${r.entities.map(x => `<code>${esc(x)}</code>`).join(" ")}${f}${c}${p}${ev}</li>`;
+}
+function traceHTML(x, e) {
+  const fps = x.clip.fps;
+  const anim = e.clip_anim ? `<figure class="clipanim"><img src="${e.clip_anim}" alt="The clip the agent was asked about, looping" loading="lazy">
+    <figcaption>${e.anim_frames < x.clip.frames ? `${e.anim_frames} of the clip's ${x.clip.frames} frames, evenly spaced` : `all ${x.clip.frames} frames`}, ${e.anim_fps_known ? "at the clip's real speed" : "frame rate unknown, played at 10 fps"}. The agent saw 8 keyframes while decomposing; after that it saw only the images it asked for.</figcaption></figure>` : "";
+  const aug = x.bench === "dsi" ? ` · augmentation <b>${esc(SPLIT[x.split])}</b>` : "";
+  let h = `<div class="inputcard"><span class="eyebrow">Input</span>${anim}
+    <div><b>Clip</b> <span class="mono">${esc(x.video)}</span>${aug}: ${x.clip.frames} frames, ${fps ? (+fps).toFixed(fps % 1 ? 2 : 0) + " fps" : "no established frame rate"}${x.clip.source_hw ? ", " + x.clip.source_hw[1] + "×" + x.clip.source_hw[0] : ""}.</div>
+    <div><b>Question</b>: ${esc(x.question)}</div>
+    <div><b>Options</b> <span class="muted">(shown to the agent from the first turn; the correct one is marked here for you)</span>
+    <ul class="opts">${Object.entries(x.options).map(([k, v]) => `<li class="${k === x.gt ? "gt" : k === x.letter ? "pick" : ""}">${k}. ${esc(v)}${k === x.gt ? " ← correct" : k === x.letter ? " ← agent's answer" : ""}</li>`).join("")}</ul></div>
+    <div><b>Decomposition</b>: family <code>${esc(x.family)}</code> → recipe <code>${esc(x.kind)}</code>${x.slots && Object.keys(x.slots).length ? " · " + Object.entries(x.slots).map(([k, v]) => `${k} = “${esc(v)}”`).join(", ") : ""}
+      <ul class="reqs">${(x.requirements || []).map(fmtReq).join("")}</ul></div>
+    <div class="note">${x.steps} measuring action${x.steps === 1 ? "" : "s"} · ${x.final_visuals} image${x.final_visuals === 1 ? "" : "s"} in the answer packet · ${x.seconds} s · peak context ${x.peak_tokens} tokens${x.trims ? ` · ${x.trims} older turns shortened to fit 16,000 tokens (shown as the model saw them)` : ""}${x.repairs ? ` · ${x.repairs} repair round` : ""}</div>
+    ${x.reconstructed_tools.length ? `<div class="note">${[...new Set(x.reconstructed_tools)].join(", ")}: needs Orient-Anything-V2 on the GPU, which the replay does not run; those results show the run's stored summary and table instead of the exact text.</div>` : ""}
+  </div>`;
+  const seen = new Set();
+  x.turns.forEach(t => {
+    if (t.fresh) h += `<div class="fresh">New conversation: the answer packet. The decomposition and measuring turns above are not carried over.</div>`;
+    const label = t.phase.startsWith("slot:") ? `slot · ${t.phase.slice(5)}` : (PHASE[t.phase] || t.phase);
+    h += `<div class="turn"><div class="th"><span class="pill ph">${esc(label)}</span>
+      <span class="pill ${t.status === "accepted" ? "acc" : "rej"}">${esc(t.status)}${t.attempt > 1 ? " · attempt " + t.attempt : ""}</span>
+      ${t.allowed ? `<span>offered: ${t.allowed.map(a => `<code>${esc(a)}</code>`).join(" ")}</span>` : ""}</div>`;
+    if (t.host.length) h += `<span class="who2 h">Host → agent</span>` + t.host.map(m => hostBlock(m, seen)).join("");
+    h += `<span class="who2 a">Agent</span><pre class="msg model">${esc(t.model)}</pre>`;
+    if (t.error) h += `<p class="note">Rejected by the host: ${esc(t.error)}</p>`;
+    if (t.tool_error) h += `<p class="note">Tool refused the arguments: ${esc(t.tool_error)}</p>`;
+    h += `</div>`;
+  });
+  h += `<div class="final"><span class="mark ${x.correct ? "ok" : "no"}">${x.correct ? "✓" : "✗"}</span> Answered ${esc(x.letter ?? "nothing")} · correct answer ${esc(x.gt)}</div>`;
+  return h;
+}
+document.getElementById("reshuffle").addEventListener("click", showExamples);
+
+let start = {f: "motion", k: "trajectory", t: null};
+try {
+  const s = localStorage.getItem("v5ctree.path");
+  if (s === "") start = null;
+  else if (s) {
+    const v = JSON.parse(s);
+    if ((v.f == null || fams.includes(v.f)) && (v.k == null || kindOf(v.k)) && (v.t == null || tools.includes(v.t)))
+      start = {f: v.f ?? null, k: v.k ?? null, t: v.t ?? null};
+  }
+} catch (e) {}
+if (start) { sel = start; apply(); } else clearSelection();
+</script>
